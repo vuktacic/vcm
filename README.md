@@ -53,6 +53,9 @@ stops early, for example at a ChatGPT usage limit, resuming keeps the finished p
 Named failures are `model_call_failed`, `bad_response`, `tool_use`, `script_error`, `timeout`,
 `memory_limit`, `no_result` and `invalid_solid`.
 
+For a simple visual demo, run `uv run vcm demo` and open <http://localhost:8000>. Choose a drawing,
+and the finished part appears in 3D.
+
 ### API-equivalent cost
 
 Conversions use your ChatGPT plan. To see what the same tokens would cost at API prices, point

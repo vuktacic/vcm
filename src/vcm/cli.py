@@ -9,6 +9,7 @@ from pathlib import Path
 from vcm import codex, dataset
 from vcm.build import build, reference_problem
 from vcm.convert import InputError, convert
+from vcm.demo import make_server
 from vcm.report import summarise
 from vcm.sandbox import SandboxUnavailable
 from vcm.smoke import ReferenceMismatch, run_smoke
@@ -99,6 +100,16 @@ def cmd_smoke(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_demo(args: argparse.Namespace) -> int:
+    try:
+        server = make_server(RUNS.parent / "demo", args.port)
+    except OSError as error:
+        raise InputError(f"can't use port {args.port} ({error.strerror}); try --port") from error
+    print(f"open http://localhost:{args.port} in your browser; Ctrl-C stops it", flush=True)
+    server.serve_forever()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vcm", description="Engineering drawings to CAD.")
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
@@ -117,6 +128,9 @@ def main(argv: list[str] | None = None) -> int:
     smoke = commands.add_parser("smoke", help="convert all the selected parts and report")
     smoke.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
     smoke.set_defaults(run=cmd_smoke)
+    demo = commands.add_parser("demo", help="open a one-page demo in the browser")
+    demo.add_argument("--port", type=int, default=8000)
+    demo.set_defaults(run=cmd_demo)
 
     args = parser.parse_args(argv)
     try:

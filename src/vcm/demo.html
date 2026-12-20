@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drawing to 3D part</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: 1fr auto;
+    background: #e9edf0; color: #17212b; font: 600 26px/1.3 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; min-height: 0; }
+  .pane { position: relative; background: #fff; border-radius: 8px; overflow: hidden;
+    display: grid; place-items: center; min-height: 0; min-width: 0; }
+  #part { background: #22303c; color: #fff; }
+  img, canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  img { object-fit: contain; padding: 12px; }
+  canvas { cursor: grab; touch-action: none; }
+  [hidden] { display: none; }
+  #status { padding: 24px; text-align: center; overflow-wrap: anywhere; }
+  footer { display: flex; gap: 16px; align-items: center; padding: 0 16px 16px; }
+  button { font: inherit; padding: 14px 28px; border: 0; border-radius: 8px;
+    background: #1f5f99; color: #fff; cursor: pointer; }
+  button:disabled { background: #93a1ad; cursor: default; }
+  button:focus-visible { outline: 4px solid #f0a020; }
+</style>
+</head>
+<body>
+<main>
+  <div class="pane" id="sheet"><span>Choose a drawing</span><img alt="Drawing" hidden></div>
+  <div class="pane" id="part"><span id="status" role="status"></span><canvas hidden></canvas></div>
+</main>
+<footer>
+  <input type="file" accept="image/png,image/jpeg" hidden>
+  <button id="choose">Choose drawing</button>
+  <button id="make" disabled>Make 3D part</button>
+  <span id="size"></span>
+</footer>
+<script>
+const $ = s => document.querySelector(s);
+const input = $("input"), image = $("img"), canvas = $("canvas"), status = $("#status");
+let file, count = 0, radius = 1, yaw = 0.6, pitch = 0.5, dragging = false;
+
+$("#choose").onclick = () => input.click();
+input.onchange = () => {
+  if (!input.files[0]) return;
+  file = input.files[0];
+  image.src = URL.createObjectURL(file);
+  image.hidden = false;
+  canvas.hidden = true;
+  status.textContent = $("#size").textContent = "";
+  $("#make").disabled = false;
+};
+$("#make").onclick = async () => {
+  $("#make").disabled = $("#choose").disabled = true;
+  canvas.hidden = true;
+  $("#size").textContent = "";
+  const start = Date.now();
+  const tick = () => status.textContent =
+    `Reading the drawing… ${Math.round((Date.now() - start) / 1000)} s`;
+  tick();
+  const timer = setInterval(tick, 1000);
+  let result;
+  try {
+    const reply = await fetch("/convert", { method: "POST", headers: { "X-VCM": "1" }, body: file });
+    result = reply.ok ? await reply.json() : { error: `The server said ${reply.status}.` };
+  } catch { result = { error: "Lost contact with vcm. Is it still running?" }; }
+  clearInterval(timer);
+  $("#make").disabled = $("#choose").disabled = false;
+  status.textContent = result.error || "";
+  if (result.error) return;
+  $("#size").textContent = result.size.join(" × ") + " mm";
+  canvas.hidden = false;
+  show(Uint8Array.from(atob(result.stl), c => c.charCodeAt(0)).buffer);
+};
+
+const gl = canvas.getContext("webgl", { antialias: true });
+const program = gl.createProgram();
+for (const [type, source] of [
+  [gl.VERTEX_SHADER, `attribute vec3 p, n; uniform mat3 turn; uniform vec2 fit; varying vec3 v;
+    void main() { v = turn * n; vec3 q = turn * p; float w = 1.0 - q.z * 0.22;
+      gl_Position = vec4(q.xy * fit, -q.z * 0.3, w); }`],
+  [gl.FRAGMENT_SHADER, `precision mediump float; varying vec3 v;
+    void main() { vec3 n = normalize(v);
+      float light = 0.38 + 0.5 * max(dot(n, normalize(vec3(0.4, 0.7, 0.8))), 0.0)
+        + 0.2 * max(dot(n, normalize(vec3(-0.8, 0.1, 0.4))), 0.0);
+      gl_FragColor = vec4(vec3(0.74, 0.82, 0.88) * light, 1.0); }`],
+]) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  gl.attachShader(program, shader);
+}
+gl.linkProgram(program);
+gl.useProgram(program);
+gl.enable(gl.DEPTH_TEST);
+
+function show(stl) {
+  const view = new DataView(stl);
+  const points = [], low = [1e9, 1e9, 1e9], high = [-1e9, -1e9, -1e9];
+  count = view.getUint32(80, true) * 3;
+  for (let i = 0; i < count; i++) {
+    const triangle = 84 + 50 * Math.floor(i / 3), corner = triangle + 12 + 12 * (i % 3);
+    for (let k = 0; k < 3; k++) {
+      const value = view.getFloat32(corner + 4 * k, true);
+      low[k] = Math.min(low[k], value);
+      high[k] = Math.max(high[k], value);
+      points.push(value);
+    }
+    for (let k = 0; k < 3; k++) points.push(view.getFloat32(triangle + 4 * k, true));
+  }
+  radius = Math.hypot(...high.map((h, k) => h - low[k])) / 2;
+  for (let i = 0; i < points.length; i += 6)
+    for (let k = 0; k < 3; k++) points[i + k] = (points[i + k] - (low[k] + high[k]) / 2) / radius;
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(points), gl.STATIC_DRAW);
+  ["p", "n"].forEach((name, i) => {
+    const slot = gl.getAttribLocation(program, name);
+    gl.enableVertexAttribArray(slot);
+    gl.vertexAttribPointer(slot, 3, gl.FLOAT, false, 24, 12 * i);
+  });
+}
+
+canvas.onpointerdown = e => { dragging = true; canvas.setPointerCapture(e.pointerId); };
+canvas.onpointerup = canvas.onpointercancel = () => dragging = false;
+canvas.onpointermove = e => {
+  if (!dragging) return;
+  yaw += e.movementX / 150;
+  pitch = Math.max(-1.5, Math.min(1.5, pitch + e.movementY / 150));
+};
+
+let last = 0;
+function draw(now) {
+  if (!dragging) yaw += Math.min(now - last, 50) * 0.0005;
+  last = now;
+  if (!canvas.hidden && count) {
+    const w = canvas.width = canvas.clientWidth * devicePixelRatio;
+    const h = canvas.height = canvas.clientHeight * devicePixelRatio;
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0.133, 0.188, 0.235, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const c = Math.cos(yaw), s = Math.sin(yaw), a = Math.cos(pitch), b = Math.sin(pitch);
+    // Z stays upright; columns are where the part's X, Y and Z axes land on screen.
+    gl.uniformMatrix3fv(gl.getUniformLocation(program, "turn"), false,
+      [c, s * b, -s * a, -s, c * b, -c * a, 0, a, b]);
+    const side = 0.85 * Math.min(w, h);
+    gl.uniform2f(gl.getUniformLocation(program, "fit"), side / w, side / h);
+    gl.drawArrays(gl.TRIANGLES, 0, count);
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
