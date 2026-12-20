@@ -1,1 +1,70 @@
-vcm
+# vcm
+
+VCM turns dimensioned engineering drawings into editable CadQuery programs and STEP solids, with an
+emphasis on engineering correctness rather than visual similarity.
+
+This is the first milestone: a frontier-model baseline. A model gets one look at a drawing, with no
+tools and no second attempt, and writes a CadQuery script. VCM runs that script in a sandbox, checks
+that it makes a valid solid, and shows it beside the reference model.
+
+**A valid solid is not necessarily a correct one.** Nothing here checks a model's features against
+its drawing yet. Review every result before using it for anything real.
+
+## Requirements
+
+- Linux with [Bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) and a running systemd
+  user session, which enforces the memory limit
+- [uv](https://docs.astral.sh/uv/)
+- The [Codex CLI](https://github.com/openai/codex) and a ChatGPT account, for converting drawings
+
+## Setup
+
+```sh
+uv sync
+uv run vcm fetch         # downloads about 190 MB on first use
+uv run vcm references    # builds the 16 reference models; expect "16/16 match"
+uv run vcm setup-codex   # prints a one-time login command for a separate Codex profile
+```
+
+The separate profile keeps your own Codex instructions, memories and connectors out of the baseline.
+It also turns off Codex's tools.
+
+## Use
+
+```sh
+uv run vcm convert drawing.png --out runs/my-part
+uv run vcm smoke
+uv run vcm smoke --resume runs/smoke/<run>
+```
+
+`convert` takes a PNG or JPEG and writes `generated.py`, `generated.step`, four SVG views and
+`result.json`. **The drawing is sent to OpenAI**, so don't use one you aren't allowed to share.
+
+`smoke` converts all 16 parts and writes `report.html` in a new folder under `runs/smoke/`. If it
+stops early, for example at a ChatGPT usage limit, resuming keeps the finished parts.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | `convert`: a valid solid was made. `smoke`: every part was attempted |
+| 1 | `convert`: failed, with a named reason. `references`: a model doesn't match |
+| 2 | The input or setup is wrong, and nothing was converted |
+| 3 | Paused by a usage limit, login or connection problem |
+
+Named failures are `model_call_failed`, `bad_response`, `tool_use`, `script_error`, `timeout`,
+`memory_limit`, `no_result` and `invalid_solid`.
+
+## Development
+
+```sh
+uv run pytest            # uses a fake Codex, so it costs nothing
+uv run ruff check
+uv run ruff format --check
+```
+
+## Data
+
+The drawings and reference scripts come from
+[DraftForge](https://huggingface.co/datasets/dattasid/draftforge-cad-engineering-drawings) v2.0 by
+Siddhartha Datta ([arXiv:2612.23643](https://arxiv.org/abs/2612.23643)), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). `configs/smoke_parts.json` lists the parts
+used, all from the training split.

@@ -21,10 +21,10 @@ VIEWS = {
     ),
 }
 SVG_OPTIONS = {
-    "width": 420,
-    "height": 320,
-    "marginLeft": 15,
-    "marginTop": 15,
+    "width": 260,
+    "height": None,  # as tall as the part needs
+    "marginLeft": 8,
+    "marginTop": 8,
     "showAxes": False,
     "showHidden": True,
     "projectionDir": (0, 0, 1),

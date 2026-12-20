@@ -10,11 +10,14 @@ from pathlib import Path
 from vcm import codex, dataset
 from vcm.build import build, mismatch
 from vcm.convert import InputError, convert
+from vcm.report import summarise
 from vcm.sandbox import SandboxUnavailable
+from vcm.smoke import ReferenceMismatch, run_smoke
 
 DATASET = Path("data/draftforge")
 PARTS = Path("data/parts")
 MANIFEST = Path("configs/smoke_parts.json")
+RUNS = Path("runs/smoke")
 REFERENCES = Path("runs/references")
 
 
@@ -85,6 +88,14 @@ def cmd_convert(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_smoke(args: argparse.Namespace) -> int:
+    run = run_smoke(load_parts(), PARTS, RUNS, args.resume)
+    print(summarise(run))
+    print('"Valid" does not mean "correct"; compare the models in the report.')
+    print(f"report: {run / 'report.html'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vcm", description="Engineering drawings to CAD.")
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
@@ -100,11 +111,14 @@ def main(argv: list[str] | None = None) -> int:
     convert_one.add_argument("drawing", type=Path)
     convert_one.add_argument("--out", type=Path, required=True, help="a new or empty folder")
     convert_one.set_defaults(run=cmd_convert)
+    smoke = commands.add_parser("smoke", help="convert all the selected parts and report")
+    smoke.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
+    smoke.set_defaults(run=cmd_smoke)
 
     args = parser.parse_args(argv)
     try:
         return args.run(args)
-    except (dataset.DatasetError, InputError, SandboxUnavailable) as error:
+    except (dataset.DatasetError, InputError, ReferenceMismatch, SandboxUnavailable) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     except codex.RunPaused as paused:

@@ -5,6 +5,7 @@ Event shapes follow codex-rs/exec/src/exec_events.rs.
 
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -66,8 +67,8 @@ def main(scenario: dict, record: Path) -> int:
     if step.get("hang"):
         time.sleep(60)
     if step.get("interrupt"):
-        os.kill(os.getppid(), 2)
-        time.sleep(60)
+        os.kill(os.getppid(), signal.SIGINT)
+        time.sleep(20)
     for kind in step.get("items", []):
         item(kind)
     if "stderr" in step:
