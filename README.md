@@ -88,7 +88,7 @@ uv run vcm eval broad --model ollama:qwen3.5:4b    # a local model, on the same 
 
 If a run stops, add `--resume RUN`. To check a saved run again without calling the model, use
 `vcm eval --rescore RUN`, and add `--rebuild` to run its saved scripts again first.
-[docs/benchmarks.md](docs/benchmarks.md) explains the rules, the metrics and what the checker can't
+[docs/benchmarks.md](docs/benchmarks.md) explains the rules and metrics, and [docs/checker.md](docs/checker.md) what the checker can't
 tell.
 
 ### API-equivalent cost
