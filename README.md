@@ -7,8 +7,13 @@ This is the first milestone: a frontier-model baseline. A model gets one look at
 tools and no second attempt, and writes a CadQuery script. VCM runs that script in a sandbox, checks
 that it makes a valid solid, and shows it beside the reference model.
 
-**A valid solid is not necessarily a correct one.** Nothing here checks a model's features against
-its drawing yet. Review every result before using it for anything real.
+**A valid solid is not necessarily a correct one.** `vcm check` compares a part with a known
+reference model; it can't check a drawing that has none. Review every result before using it for
+anything real.
+
+On 100 held-out DraftForge drawings, `gpt-6.3-astra` at medium effort got the shape right on 92 (95%
+range 85–96%), and both shape and orientation right on 86. These are clean, synthetic drawings of
+plates and linear bearing blocks, so expect different results on real prints.
 
 ## Requirements
 
