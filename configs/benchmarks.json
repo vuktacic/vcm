@@ -1,0 +1,16 @@
+{
+  "narrow": {
+    "about": "80 plates and 20 linear bearing blocks",
+    "parts": "18f1ebcc34392edde034fbf5af154e3527460cab94f6506ed045c2ac2a6feacc",
+    "drawing.png": "b46ae946e8298d2eb79368064b1b0a5e03a290a3256b41131e5324142103d195",
+    "reference.py": "dcaa2af069554a5a0d445cabdb42eca1762dbec6d4f931ca9fbdf491f520eccc",
+    "meta.json": "acc7d0a9b618e88bc13fad3fdc028bf5bda54ed4dff4a8d092fbab55b466a732"
+  },
+  "broad": {
+    "about": "100 parts from 17 families",
+    "parts": "f3ec39e0f92ddd691838c102f3f7cd6e431081bb30ecaf5552ce38c5245b8f64",
+    "drawing.png": "1d926c935eb70539041a529b0dc28287593ea397b0a1f565bdc848b5a6e9ff25",
+    "reference.py": "061f3f6223ac23fab92061563a386f891c3329b544060e449499c1821703d655",
+    "meta.json": "ce67158b9ae9e911078c2cba0fff9bc0277260898c66db716ce4df237da901ec"
+  }
+}
