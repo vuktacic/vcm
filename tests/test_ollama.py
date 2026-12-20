@@ -31,7 +31,11 @@ def server():
 
         def do_POST(self):
             length = int(self.headers["Content-Length"])
-            self.server.calls.append(json.loads(self.rfile.read(length)))
+            body = json.loads(self.rfile.read(length))
+            if self.path == "/api/show":
+                self._send({"parameters": "temperature                    1\ntop_k   20"})
+                return
+            self.server.calls.append(body)
             self._send(*self.server.answer)
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -56,7 +60,9 @@ def test_a_local_model_makes_a_part(server, drawing, tmp_path):
     assert result["settings"]["weights_digest"] == "abc"
     assert json.loads((tmp_path / "out/response.json").read_text())["script"] == BOX
     (call,) = server.calls
-    assert call["options"]["temperature"] == 0 and len(call["messages"][1]["images"]) == 1
+    # The model's own sampling settings, which its makers recommend, are used and recorded.
+    assert "temperature" not in call["options"] and len(call["messages"][1]["images"]) == 1
+    assert result["settings"]["sampling"] == {"temperature": "1", "top_k": "20"}
 
 
 @pytest.mark.parametrize(

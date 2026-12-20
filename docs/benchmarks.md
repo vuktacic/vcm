@@ -44,6 +44,13 @@ and for every part the raw reply, event log, script, STEP files and verdict. `sc
 change, and `--rebuild` also reruns the saved scripts. Neither calls the model, and earlier verdicts
 are kept beside the new ones.
 
+## Qwen settings
+
+Local Qwen models run without thinking, with their own sampling settings and a fixed seed. With
+thinking on, 4B used its whole 15 minutes on each of two training parts, still deciding which view
+was which, and gave no answer. A run of 100 parts would take about a day and score nothing. Greedy
+decoding makes Qwen repeat itself, so its makers advise against it.
+
 ## Testing another model
 
 `--model ollama:NAME` runs any model that Ollama serves, including a fine-tuned one. To add another

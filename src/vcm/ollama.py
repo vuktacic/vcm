@@ -13,7 +13,9 @@ from vcm.build import Outcome
 from vcm.model import ModelReply, RunPaused, parse_reply, sha256
 
 URL = "http://127.0.0.1:11434"
-OPTIONS = {"temperature": 0, "seed": 1, "num_ctx": 16384, "num_predict": 8192}
+# Sampling is left to the model's own settings, as its makers recommend. Greedy decoding makes
+# Qwen repeat itself. The seed keeps a run repeatable.
+OPTIONS = {"seed": 1, "num_ctx": 16384, "num_predict": 8192}
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,9 @@ class Ollama:
                 version = json.load(response)["version"]
             with self._call("/api/tags") as response:
                 installed = {m["name"]: m["digest"] for m in json.load(response)["models"]}
+            if self.name in installed:
+                with self._call("/api/show", {"model": self.name}) as response:
+                    shown = json.load(response).get("parameters", "")
         except OSError as error:
             raise RunPaused(f"can't reach Ollama at {self.url}: {error}") from error
         if self.name not in installed:
@@ -45,6 +50,7 @@ class Ollama:
             "weights_digest": installed[self.name],
             "cli_version": f"ollama {version}",
             "options": OPTIONS,
+            "sampling": dict(line.split(None, 1) for line in shown.splitlines() if line.strip()),
             "prompt_sha256": sha256(model.INSTRUCTIONS, model.PROMPT.read_text()),
             "schema_sha256": sha256(model.SCHEMA.read_text()),
         }
