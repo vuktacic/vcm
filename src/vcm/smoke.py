@@ -26,14 +26,18 @@ def _git(*args: str) -> str:
     ).stdout.strip()
 
 
-def _settings(parts: list[dataset.Part], codex_bin: str) -> dict:
-    """Everything a resumed run must share with the original."""
+def _settings(parts: list[dataset.Part], sources: Path, codex_bin: str) -> dict:
+    """Everything that must stay the same from a run's first part to its last."""
     part_list = json.dumps([asdict(p) for p in parts], sort_keys=True)
+    drawings = hashlib.sha256()
+    for part in parts:
+        drawings.update(hashlib.sha256((sources / part.id / "drawing.png").read_bytes()).digest())
     return {
         **codex.settings(codex_bin),
         "limits": asdict(Limits()),
         "cadquery": version("cadquery"),
         "dataset_revision": dataset.REVISION,
+        "drawings_sha256": drawings.hexdigest(),
         "parts_sha256": hashlib.sha256(part_list.encode()).hexdigest(),
     }
 
@@ -51,13 +55,13 @@ def _start(runs: Path, parts: list[dataset.Part], settings: dict) -> Path:
     return run
 
 
-def _check_resumable(run: Path, settings: dict) -> None:
+def _check_unchanged(run: Path, settings: dict) -> None:
     if not (run / "run.json").is_file():
         raise InputError(f"{run} is not a smoke run")
     before = json.loads((run / "run.json").read_text())["settings"]
     if changed := sorted(k for k in before | settings if before.get(k) != settings.get(k)):
         raise InputError(
-            f"can't resume {run}: {', '.join(changed)} changed since it started. "
+            f"can't continue {run}: {', '.join(changed)} changed since it started. "
             "Start a new run instead."
         )
 
@@ -93,9 +97,9 @@ def run_smoke(
 ) -> Path:
     """Convert each part once and write the report, even if the run stops early."""
     require_tools()
-    settings = _settings(parts, codex_bin)
+    settings = _settings(parts, sources, codex_bin)
     if resume:
-        _check_resumable(resume, settings)
+        _check_unchanged(resume, settings)
     run = resume or _start(runs, parts, settings)
     print(f"run folder: {run}", flush=True)
     try:
@@ -105,10 +109,13 @@ def run_smoke(
             if (folder / "result.json").exists():
                 print(f"{label}: already done", flush=True)
                 continue
+            # Codex can update itself between parts.
+            _check_unchanged(run, _settings(parts, sources, codex_bin))
             print(f"{label}: working", flush=True)
             result = _run_part(sources / part.id, folder, codex_bin)
             detail = f" ({result['detail']})" if result["detail"] else ""
             print(f"{label}: {result['outcome']}{detail}, {result['seconds']:.0f} s", flush=True)
+        _check_unchanged(run, _settings(parts, sources, codex_bin))
     except (codex.RunPaused, KeyboardInterrupt):
         print(f"continue later with: vcm smoke --resume {run}", flush=True)
         raise

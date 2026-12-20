@@ -39,6 +39,7 @@ class BuildResult:
     outcome: Outcome
     detail: str = ""
     measurements: Measurements | None = None
+    note: str = ""  # a problem on our side that doesn't change the outcome
 
 
 def _is_regular_file(path: Path) -> bool:
@@ -103,11 +104,12 @@ def build(script: Path, out: Path, side: str, limits: Limits | None = None) -> B
         shutil.copyfile(ran / "model.step", step)
 
         inspect_log = out / f"{side}-inspect.log"
-        if failure := _failure(
-            run_worker("inspect_step", step, inspected, inspect_log, limits), inspect_log, limits
-        ):
-            return BuildResult(Outcome.INVALID_SOLID, f"inspection failed: {failure.detail}")
+        ran_inspect = run_worker("inspect_step", step, inspected, inspect_log, limits)
+        failure = explain_failure(ran_inspect, inspect_log, limits)
+        if not (inspected / "measurements.json").exists():
+            return BuildResult(Outcome.INVALID_SOLID, f"inspection failed: {failure}")
         measured = Measurements(**json.loads((inspected / "measurements.json").read_text()))
+        note = f"some views could not be drawn: {failure}" if failure else ""
         for view in VIEWS:
             if (inspected / f"{view}.svg").exists():
                 shutil.copyfile(inspected / f"{view}.svg", out / f"{side}-{view}.svg")
@@ -119,8 +121,8 @@ def build(script: Path, out: Path, side: str, limits: Limits | None = None) -> B
     elif measured.volume_mm3 <= 0:
         problem = f"the solid's volume is {measured.volume_mm3:g} mm³"
     else:
-        return BuildResult(Outcome.OK, "", measured)
-    return BuildResult(Outcome.INVALID_SOLID, problem, measured)
+        return BuildResult(Outcome.OK, "", measured, note)
+    return BuildResult(Outcome.INVALID_SOLID, problem, measured, note)
 
 
 def mismatch(measured: Measurements, check: dict) -> str:

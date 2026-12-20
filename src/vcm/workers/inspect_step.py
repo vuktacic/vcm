@@ -56,6 +56,10 @@ def main() -> None:
             "volume_mm3": solid.Volume(),
             "bbox_mm": [box.xmin, box.ymin, box.zmin, box.xmax, box.ymax, box.zmax],
         }
+    # Written before drawing: a view that fails says nothing about the solid.
+    with open(f"{out_dir}/measurements.json", "w") as f:
+        json.dump(measurements, f)
+    if len(solids) == 1:
         placed = solid.translate(cq.Vector(-box.xmin, -box.ymin, -box.zmin))
         for view, (right, _up, toward) in VIEWS.items():
             # Turn the solid so CadQuery always looks down +Z; left to itself it picks
@@ -63,8 +67,6 @@ def main() -> None:
             plane = cq.Plane(origin=(0, 0, 0), xDir=right, normal=toward)
             turned = placed.moved(cq.Location(plane).inverse)
             cq.exporters.export(turned, f"{out_dir}/{view}.svg", opt=SVG_OPTIONS)
-    with open(f"{out_dir}/measurements.json", "w") as f:
-        json.dump(measurements, f)
 
 
 if __name__ == "__main__":

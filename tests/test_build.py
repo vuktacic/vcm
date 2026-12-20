@@ -1,7 +1,10 @@
 """End-to-end builds in the real sandbox."""
 
+import shutil
+
 import pytest
 
+from vcm import sandbox
 from vcm.build import BuildResult, Measurements, Outcome, build, mismatch, reference_problem
 from vcm.sandbox import Limits
 from vcm.workers.inspect_step import to_view
@@ -31,6 +34,20 @@ def test_box(run):
     assert "box(10, 20, 30" in (out / "generated.py").read_text()
     for view in VIEWS:
         assert "<path" in (out / f"generated-{view}.svg").read_text()
+
+
+def test_view_failure_is_not_an_invalid_solid(run, tmp_path, monkeypatch):
+    workers = tmp_path / "workers"
+    shutil.copytree(sandbox.WORKERS, workers)
+    inspect = workers / "inspect_step.py"
+    source = inspect.read_text()
+    assert "cq.exporters.export(" in source
+    inspect.write_text(source.replace("cq.exporters.export(", "sys.exit('no view') or print("))
+    monkeypatch.setattr(sandbox, "WORKERS", workers)
+    result, _ = run("result = cq.Workplane('XY').box(10, 20, 30)")
+    assert result.outcome is Outcome.OK
+    assert result.measurements.volume_mm3 == pytest.approx(6000, abs=0.01)
+    assert result.note == "some views could not be drawn: no view"
 
 
 def test_bbox_keeps_the_original_position(run):

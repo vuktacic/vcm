@@ -160,3 +160,21 @@ def test_report_escapes_text(smoke, only_run):
 def test_report_says_valid_is_not_correct(smoke, only_run):
     smoke(OK, count=1)
     assert '"Valid" does not mean "correct".' in (only_run() / "report.html").read_text()
+
+
+def test_codex_update_mid_run_stops(smoke, only_run, fake_codex, capsys):
+    assert smoke({**OK, "updates_to": "codex-cli 9.9.9"}) == 2
+    assert "cli_version" in capsys.readouterr().err
+    run = only_run()
+    assert outcome(run, "part-a") == "ok"
+    assert len(fake_codex.calls) == 1
+    assert "1 pending" in (run / "report.html").read_text()
+
+
+def test_changed_drawing_refuses_resume(smoke, only_run, fake_codex, tmp_path, capsys):
+    smoke(LIMIT)
+    fake_codex.record.unlink()
+    (tmp_path / "parts/part-b/drawing.png").write_bytes(PNG + b"edited")
+    assert smoke(OK, resume=only_run()) == 2
+    assert "drawings_sha256" in capsys.readouterr().err
+    assert fake_codex.calls == []

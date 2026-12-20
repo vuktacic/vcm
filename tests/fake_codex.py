@@ -41,7 +41,9 @@ def item(kind, **fields):
 def main(scenario: dict, record: Path) -> int:
     args = sys.argv[1:]
     if args == ["--version"]:
-        print(scenario.get("version", "codex-cli 0.0.0-fake"))
+        updated = record.with_name("updated")
+        version = scenario.get("version", "codex-cli 0.0.0-fake")
+        print(updated.read_text() if updated.exists() else version)
         return 0
 
     if args[:2] == ["debug", "models"]:
@@ -62,6 +64,8 @@ def main(scenario: dict, record: Path) -> int:
     steps = scenario["steps"]
     step = steps[min(calls, len(steps)) - 1]
 
+    if "updates_to" in step:
+        record.with_name("updated").write_text(step["updates_to"])
     emit({"type": "thread.started", "thread_id": "fake"})
     emit({"type": "turn.started"})
     if "warning" in step:

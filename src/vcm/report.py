@@ -95,6 +95,8 @@ def _part(run: Path, part: dict) -> str:
 
     measured = result["measurements"]
     detail = f'<p class="failed">{escape(result["detail"])}</p>' if result["detail"] else ""
+    if result.get("note"):
+        detail += f'<p class="soft">{escape(result["note"])}</p>'
     unresolved = "; ".join(result["unresolved"]) or "none"
     tokens = result["usage"].get("output_tokens")
     notes = (

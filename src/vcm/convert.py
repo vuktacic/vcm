@@ -60,6 +60,7 @@ def convert(drawing: Path, out: Path, codex_bin: str = "codex") -> dict:
     result = {
         "outcome": built.outcome,
         "detail": built.detail,
+        "note": built.note,
         "unresolved": reply.unresolved,
         "usage": reply.usage,
         "seconds": round(time.monotonic() - started, 1),
