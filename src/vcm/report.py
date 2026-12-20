@@ -4,6 +4,8 @@ import json
 from html import escape
 from pathlib import Path
 
+from vcm import score
+
 STYLE = """
 :root { color-scheme: light; --ink: #1d2327; --soft: #5c676f; --line: #d5dbdf; }
 body { margin: 0 auto; max-width: 1500px; padding: 24px; color: var(--ink);
@@ -27,12 +29,12 @@ img { display: block; width: 100%; height: auto; background: #fff; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 10px 0 0; }
 dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; margin: 12px 0; background: #fff; }
+th, td { border: 1px solid var(--line); padding: 4px 10px; text-align: left; }
+td { font-variant-numeric: tabular-nums; }
+ul { margin: 8px 0; padding-left: 20px; overflow-wrap: anywhere; }
 .differs { color: #8a5300; font-weight: 600; }
 """
-
-
-def _load(path: Path) -> dict | None:
-    return json.loads(path.read_text()) if path.is_file() else None
 
 
 def _size(measured: dict) -> list[float]:
@@ -81,11 +83,31 @@ def _numbers(measured: dict | None, reference: dict | None = None) -> str:
     )
 
 
-def _part(run: Path, part: dict) -> str:
+def _check(check: dict | None) -> str:
+    """Why a checked part failed."""
+    if not check or check["status"] == "no_solid":
+        return ""
+    if check["status"] == "not_checked":
+        return f'<p class="failed">Not checked: {escape(check["detail"])}</p>'
+    problems = [p for r in check["requirements"] for p in r["problems"]]
+    if check["mirrored"]:
+        problems.insert(0, "the part is a mirror image of the reference")
+    if check["shape_correct"] and not check["orientation_correct"]:
+        problems.append("the shape is right, but it is turned compared with the drawing")
+    items = "".join(f"<li>{escape(p)}</li>" for p in problems)
+    return (f'<ul class="failed">{items}</ul>' if items else "") + (
+        f'<p class="soft">Overlap {check["iou"]:.4f}</p>'
+    )
+
+
+def _part(run: Path, part: dict, checked: bool = False) -> str:
     folder = run / "parts" / part["id"]
-    result, reference = _load(folder / "result.json"), _load(folder / "reference.json")
+    result, reference = score.load(folder / "result.json"), score.load(folder / "reference.json")
     outcome = result["outcome"] if result else "pending"
-    css = outcome if outcome in ("ok", "pending") else "failed"
+    check = score.load(folder / "check.json") if checked else None
+    if checked and outcome in ("ok", "pending"):
+        outcome = score.verdict(result, check).replace("_", " ")
+    css = {"ok": "ok", "correct": "ok", "pending": "pending"}.get(outcome, "failed")
     title = (
         f'<header><h2>{escape(part["id"])}</h2><span class="soft">{escape(part["bucket"])}</span>'
         f'<span class="outcome {css}">{escape(outcome)}</span></header>'
@@ -115,7 +137,7 @@ def _part(run: Path, part: dict) -> str:
 </section>
 <section><h3>Reference</h3>{_views(run, folder, "reference")}{_numbers(reference)}
 <p>{reference_files}</p></section>
-<section><h3>Generated</h3>{detail}{_views(run, folder, "generated")}
+<section><h3>Generated</h3>{detail}{_check(check)}{_views(run, folder, "generated")}
 {_numbers(measured, reference)}{notes}<p>{generated_files}</p></section>
 </div></article>"""
 
@@ -123,30 +145,102 @@ def _part(run: Path, part: dict) -> str:
 def summarise(run: Path) -> str:
     """One line that always counts every part, for example "16 parts · 13 produced …"."""
     parts = json.loads((run / "run.json").read_text())["parts"]
-    results = [_load(run / "parts" / p["id"] / "result.json") for p in parts]
+    results = [score.load(run / "parts" / p["id"] / "result.json") for p in parts]
     ok = sum(r is not None and r["outcome"] == "ok" for r in results)
     pending = results.count(None)
     line = f"{len(parts)} parts · {ok} produced a valid solid · {len(parts) - ok - pending} failed"
     return f"{line} · {pending} pending" if pending else line
 
 
+def _table(head: tuple[str, ...], rows: list[tuple]) -> str:
+    cells = "".join(f"<th>{escape(h)}</th>" for h in head)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{escape(str(c))}</td>" for c in row) + "</tr>" for row in rows
+    )
+    return f"<table><tr>{cells}</tr>{body}</table>"
+
+
+def _eval_summary(t: dict) -> str:
+    n, holes, notes = t["parts"], t["holes"], t["with_notes"]
+    verdicts = t["verdicts"]
+    found, expected = holes["matched"], holes["matched"] + holes["missed"]
+    made = holes["matched"] + holes["extra"]
+    unfinished = verdicts["not_checked"] + verdicts["pending"]
+    warning = (
+        f'<p class="failed"><strong>{unfinished} parts have no verdict, so this result is not '
+        "final.</strong></p>"
+        if unfinished
+        else ""
+    )
+    error = t["mean_size_error_mm"]
+    main = [
+        ("Shape correct", score.rate(t["shape_correct"], n)),
+        ("Shape and orientation correct", score.rate(t["correct"], n)),
+        ("Shape correct within 0.1 mm instead of 0.01 mm", score.rate(t["near_miss"], n)),
+        ("Valid solid", score.rate(t["valid"], n)),
+    ]
+    other = [
+        ("Holes right", f"{found} of {expected} in the references"),
+        ("Holes made that are right", f"{found} of {made}"),
+        ("Mean overlap, counting failures as 0", f"{t['mean_overlap']:.4f}"),
+        ("Mean error in overall size", "none measured" if error is None else f"{error:.3f} mm"),
+        (
+            "Parts where the model noted something unresolved",
+            f"{notes['parts']}, of which {notes['shape_correct']} have the right shape",
+        ),
+        ("Conversion time", f"{t['seconds'] / 60:.0f} min"),
+        ("Tokens", f"{t['input_tokens']:,} in, {t['output_tokens']:,} out"),
+        ("Cost at API prices", f"${t['api_cost_usd']:.2f}"),
+    ]
+    requirements = [
+        (name.replace("_", " ").capitalize(), score.rate(count, n))
+        for name, count in t["requirements"].items()
+    ]
+    groups = [
+        (name, score.rate(g["shape_correct"], g["parts"]), f"{g['correct']} of {g['parts']}")
+        for name, g in t["groups"].items()
+    ]
+    return f"""<h1>Shape correct: {escape(score.rate(t["shape_correct"], n))}</h1>{warning}
+<p>A part is correct when every requirement matches the reference model. Failed conversions and
+parts without a verdict stay in every total. The range shows how far chance alone could move a
+result from this many parts.</p>
+{_table(("Result", "Parts"), main)}
+{_table(("Requirement", "Parts that pass"), requirements)}
+{_table(("Group", "Shape correct", "Orientation too"), groups)}
+{_table(("Also measured", ""), other)}"""
+
+
+SMOKE_NOTE = """<p><strong>"Valid" does not mean "correct".</strong> A valid part is one closed
+solid. Nothing here checks its features against the drawing, and matching size and volume can still
+hide a wrong feature.</p>"""
+
+
 def write_report(run: Path) -> Path:
     record = json.loads((run / "run.json").read_text())
-    settings = record["settings"]
+    settings, parts = record["settings"], record["parts"]
+    kind = record.get("kind", "smoke")
     dirty = " with uncommitted changes" if record["git_dirty"] else ""
+    if kind == "eval":
+        summary = _eval_summary(score.totals(run))
+
+        def order(part: dict) -> int:
+            folder = run / "parts" / part["id"]
+            files = (score.load(folder / name) for name in ("result.json", "check.json"))
+            return score.VERDICTS.index(score.verdict(*files))
+
+        parts = sorted(parts, key=order)
+    else:
+        summary = f"<h1>{escape(summarise(run))}</h1>{SMOKE_NOTE}"
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VCM smoke run {escape(run.name)}</title><style>{STYLE}</style></head><body>
-<h1>{escape(summarise(run))}</h1>
-<p><strong>"Valid" does not mean "correct".</strong> A valid part is one closed solid. Nothing here
-checks its features against the drawing, and matching size and volume can still hide a wrong
-feature.</p>
+<title>VCM {kind} run {escape(run.name)}</title><style>{STYLE}</style></head><body>
+{summary}
 <p class="soft">Each view is scaled to fit, so compare sizes using the numbers.</p>
 <p class="soft">{escape(settings["model"])}, {escape(settings["effort"])} effort, one attempt per
 part, no tools. {escape(settings["cli_version"])}. Code {escape(record["git_commit"][:7])}{dirty}.
 Run {escape(run.name)}. Drawings: DraftForge v2.0, CC BY 4.0.</p>
-{"".join(_part(run, part) for part in record["parts"])}
+{"".join(_part(run, part, kind == "eval") for part in parts)}
 </body></html>
 """
     path = run / "report.html"

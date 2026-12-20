@@ -1,0 +1,606 @@
+{
+  "dataset": "dattasid/draftforge-cad-engineering-drawings",
+  "revision": "3bd33b9146f7e784f68197bdb2c3c10d20596e04",
+  "parts": [
+    {
+      "id": "plate-700149-d0",
+      "part_id": "plate-700149",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700218-d0",
+      "part_id": "plate-700218",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700256-d0",
+      "part_id": "plate-700256",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700299-d0",
+      "part_id": "plate-700299",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700334-d0",
+      "part_id": "plate-700334",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700337-d0",
+      "part_id": "plate-700337",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700490-d0",
+      "part_id": "plate-700490",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700518-d0",
+      "part_id": "plate-700518",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700590-d0",
+      "part_id": "plate-700590",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700614-d0",
+      "part_id": "plate-700614",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700616-d0",
+      "part_id": "plate-700616",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700658-d0",
+      "part_id": "plate-700658",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700663-d0",
+      "part_id": "plate-700663",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700676-d0",
+      "part_id": "plate-700676",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700690-d0",
+      "part_id": "plate-700690",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700743-d0",
+      "part_id": "plate-700743",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700777-d0",
+      "part_id": "plate-700777",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700892-d0",
+      "part_id": "plate-700892",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700896-d0",
+      "part_id": "plate-700896",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700918-d0",
+      "part_id": "plate-700918",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700961-d0",
+      "part_id": "plate-700961",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-700981-d0",
+      "part_id": "plate-700981",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-701040-d0",
+      "part_id": "plate-701040",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-701084-d0",
+      "part_id": "plate-701084",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-701111-d0",
+      "part_id": "plate-701111",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "plate-400008-d0",
+      "part_id": "plate-400008",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400010-d0",
+      "part_id": "plate-400010",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400036-d0",
+      "part_id": "plate-400036",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400044-d0",
+      "part_id": "plate-400044",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400051-d0",
+      "part_id": "plate-400051",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400066-d0",
+      "part_id": "plate-400066",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400097-d0",
+      "part_id": "plate-400097",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400125-d0",
+      "part_id": "plate-400125",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400153-d0",
+      "part_id": "plate-400153",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400185-d0",
+      "part_id": "plate-400185",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400190-d0",
+      "part_id": "plate-400190",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400207-d0",
+      "part_id": "plate-400207",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400243-d0",
+      "part_id": "plate-400243",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400248-d0",
+      "part_id": "plate-400248",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400253-d0",
+      "part_id": "plate-400253",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400260-d0",
+      "part_id": "plate-400260",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400267-d0",
+      "part_id": "plate-400267",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400275-d0",
+      "part_id": "plate-400275",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400376-d0",
+      "part_id": "plate-400376",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400379-d0",
+      "part_id": "plate-400379",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400424-d0",
+      "part_id": "plate-400424",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400445-d0",
+      "part_id": "plate-400445",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400446-d0",
+      "part_id": "plate-400446",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400508-d0",
+      "part_id": "plate-400508",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-400509-d0",
+      "part_id": "plate-400509",
+      "family": "plate",
+      "bucket": "plate_lugs"
+    },
+    {
+      "id": "plate-600005-d0",
+      "part_id": "plate-600005",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600024-d0",
+      "part_id": "plate-600024",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600046-d0",
+      "part_id": "plate-600046",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600064-d0",
+      "part_id": "plate-600064",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600116-d0",
+      "part_id": "plate-600116",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600268-d0",
+      "part_id": "plate-600268",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600509-d0",
+      "part_id": "plate-600509",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600567-d0",
+      "part_id": "plate-600567",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600590-d0",
+      "part_id": "plate-600590",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600651-d0",
+      "part_id": "plate-600651",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600679-d0",
+      "part_id": "plate-600679",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600687-d0",
+      "part_id": "plate-600687",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600776-d0",
+      "part_id": "plate-600776",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600777-d0",
+      "part_id": "plate-600777",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600819-d0",
+      "part_id": "plate-600819",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600855-d0",
+      "part_id": "plate-600855",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600907-d0",
+      "part_id": "plate-600907",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600986-d0",
+      "part_id": "plate-600986",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-601005-d0",
+      "part_id": "plate-601005",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-601038-d0",
+      "part_id": "plate-601038",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "linearblock-2100028-d0",
+      "part_id": "linearblock-2100028",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100029-d0",
+      "part_id": "linearblock-2100029",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100042-d0",
+      "part_id": "linearblock-2100042",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100048-d0",
+      "part_id": "linearblock-2100048",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100064-d0",
+      "part_id": "linearblock-2100064",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100137-d0",
+      "part_id": "linearblock-2100137",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100161-d0",
+      "part_id": "linearblock-2100161",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100302-d0",
+      "part_id": "linearblock-2100302",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100304-d0",
+      "part_id": "linearblock-2100304",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100385-d0",
+      "part_id": "linearblock-2100385",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100395-d0",
+      "part_id": "linearblock-2100395",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100433-d0",
+      "part_id": "linearblock-2100433",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100491-d0",
+      "part_id": "linearblock-2100491",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100516-d0",
+      "part_id": "linearblock-2100516",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100532-d0",
+      "part_id": "linearblock-2100532",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100606-d0",
+      "part_id": "linearblock-2100606",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100629-d0",
+      "part_id": "linearblock-2100629",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100634-d0",
+      "part_id": "linearblock-2100634",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100705-d0",
+      "part_id": "linearblock-2100705",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100710-d0",
+      "part_id": "linearblock-2100710",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "plate-100046-d0",
+      "part_id": "plate-100046",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-100058-d0",
+      "part_id": "plate-100058",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-100060-d0",
+      "part_id": "plate-100060",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-100088-d0",
+      "part_id": "plate-100088",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-100099-d0",
+      "part_id": "plate-100099",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-200024-d0",
+      "part_id": "plate-200024",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-200035-d0",
+      "part_id": "plate-200035",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-200049-d0",
+      "part_id": "plate-200049",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-200069-d0",
+      "part_id": "plate-200069",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-200094-d0",
+      "part_id": "plate-200094",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    }
+  ]
+}

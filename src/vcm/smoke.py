@@ -1,8 +1,9 @@
-"""Run every selected part once, keeping each result so a stopped run can continue."""
+"""Convert every selected part once, keeping each result so a stopped run can continue."""
 
 import hashlib
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 from importlib.metadata import version
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from vcm import codex, dataset
 from vcm.build import build, reference_problem
+from vcm.check import check_pair
 from vcm.convert import InputError, convert, write_json
 from vcm.report import write_report
 from vcm.sandbox import Limits, require_tools
@@ -42,10 +44,11 @@ def _settings(parts: list[dataset.Part], sources: Path, codex_bin: str) -> dict:
     }
 
 
-def _start(runs: Path, parts: list[dataset.Part], settings: dict) -> Path:
+def _start(runs: Path, parts: list[dataset.Part], settings: dict, kind: str) -> Path:
     run = runs / datetime.now().strftime("%Y-%m-%d-%H%M%S")
     run.mkdir(parents=True)
     record = {
+        "kind": kind,
         "settings": settings,
         "git_commit": _git("rev-parse", "HEAD"),
         "git_dirty": bool(_git("status", "--porcelain")),
@@ -55,9 +58,14 @@ def _start(runs: Path, parts: list[dataset.Part], settings: dict) -> Path:
     return run
 
 
+def _require_run(run: Path, kind: str) -> None:
+    record = run / "run.json"
+    # Runs made before there were two kinds are all smoke runs.
+    if not record.is_file() or json.loads(record.read_text()).get("kind", "smoke") != kind:
+        raise InputError(f"{run} is not {'an' if kind == 'eval' else 'a'} {kind} run")
+
+
 def _check_unchanged(run: Path, settings: dict) -> None:
-    if not (run / "run.json").is_file():
-        raise InputError(f"{run} is not a smoke run")
     before = json.loads((run / "run.json").read_text())["settings"]
     if changed := sorted(k for k in before | settings if before.get(k) != settings.get(k)):
         raise InputError(
@@ -88,36 +96,82 @@ def _run_part(source: Path, folder: Path, codex_bin: str) -> dict:
     return convert(source / "drawing.png", folder, codex_bin)
 
 
-def run_smoke(
+def _check_part(folder: Path) -> dict:
+    """Compare the part with its reference. The previous check, if any, is kept."""
+    current = folder / "check.json"
+    if current.exists():
+        number = 1 + len(list(folder.glob("check-*.json")))
+        current.rename(folder / f"check-{number}.json")
+    reference, generated = folder / "reference.step", folder / "generated.step"
+    outcome = json.loads((folder / "result.json").read_text())["outcome"]
+    if outcome == "ok":
+        checked = check_pair(reference, generated, folder / "check.log")
+    else:
+        # Nothing to compare, but the reference's holes still count as missed.
+        checked = check_pair(reference, reference, folder / "check.log")
+        if checked["status"] == "checked":
+            checked = {"status": "no_solid", "holes_missed": checked["holes_matched"]}
+    write_json(current, {**checked, "checker_commit": _git("rev-parse", "HEAD")})
+    return checked
+
+
+def rescore(run: Path) -> None:
+    """Check every converted part again. Never calls the model."""
+    _require_run(run, "eval")
+    require_tools()
+    parts = json.loads((run / "run.json").read_text())["parts"]
+    folders = [run / "parts" / p["id"] for p in parts]
+    folders = [f for f in folders if (f / "result.json").exists()]
+    with ThreadPoolExecutor(4) as pool:
+        for number, folder in enumerate(pool.map(_checked_folder, folders), 1):
+            print(f"[{number}/{len(folders)}] {folder.name}: checked again", flush=True)
+    write_report(run)
+
+
+def _checked_folder(folder: Path) -> Path:
+    _check_part(folder)
+    return folder
+
+
+def run_parts(
     parts: list[dataset.Part],
     sources: Path,
     runs: Path,
     resume: Path | None = None,
     codex_bin: str = "codex",
+    kind: str = "smoke",
 ) -> Path:
-    """Convert each part once and write the report, even if the run stops early."""
+    """Convert each part once and write the report, even if the run stops early.
+
+    An "eval" run also checks each part against its reference.
+    """
     require_tools()
+    if resume:
+        _require_run(resume, kind)
     settings = _settings(parts, sources, codex_bin)
     if resume:
         _check_unchanged(resume, settings)
-    run = resume or _start(runs, parts, settings)
+    run = resume or _start(runs, parts, settings, kind)
     print(f"run folder: {run}", flush=True)
     try:
         for number, part in enumerate(parts, 1):
             folder = run / "parts" / part.id
             label = f"[{number}/{len(parts)}] {part.id}"
             if (folder / "result.json").exists():
-                print(f"{label}: already done", flush=True)
-                continue
-            # Codex can update itself between parts.
-            _check_unchanged(run, _settings(parts, sources, codex_bin))
-            print(f"{label}: working", flush=True)
-            result = _run_part(sources / part.id, folder, codex_bin)
-            detail = f" ({result['detail']})" if result["detail"] else ""
-            print(f"{label}: {result['outcome']}{detail}, {result['seconds']:.0f} s", flush=True)
+                print(f"{label}: already converted", flush=True)
+            else:
+                # Codex can update itself between parts.
+                _check_unchanged(run, _settings(parts, sources, codex_bin))
+                print(f"{label}: working", flush=True)
+                result = _run_part(sources / part.id, folder, codex_bin)
+                detail = f" ({result['detail']})" if result["detail"] else ""
+                outcome = f"{result['outcome']}{detail}, {result['seconds']:.0f} s"
+                print(f"{label}: {outcome}", flush=True)
+            if kind == "eval" and not (folder / "check.json").exists():
+                _check_part(folder)
         _check_unchanged(run, _settings(parts, sources, codex_bin))
     except (codex.RunPaused, KeyboardInterrupt):
-        print(f"continue later with: vcm smoke --resume {run}", flush=True)
+        print(f"continue later with: vcm {kind} --resume {run}", flush=True)
         raise
     finally:
         write_report(run)

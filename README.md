@@ -65,6 +65,20 @@ uv run vcm check reference.step generated.step
 This reports whether the shape is right, whether it is the right way round, and what is wrong.
 It compares size, holes, surfaces and any leftover material to 0.01 mm.
 
+### Held-out evaluation
+
+This converts 100 drawings the project never develops against and checks every result:
+
+```sh
+uv run vcm fetch --eval
+uv run vcm references --eval
+uv run vcm eval
+```
+
+The run makes about 100 Codex calls. If it stops, continue with `vcm eval --resume RUN`. To check a
+saved run again without calling the model, use `vcm eval --rescore RUN`. The parts are listed in
+`configs/eval_parts.json`.
+
 ### API-equivalent cost
 
 Conversions use your ChatGPT plan. To see what the same tokens would cost at API prices, point

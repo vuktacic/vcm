@@ -3,7 +3,6 @@
 import hashlib
 import json
 import random
-from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -16,6 +15,23 @@ SHARDS = {
     "data/linearblock/train-00001-of-00002.parquet": (
         "8819d04f8b56106b09969c59dd80e976aa135e25774405964f4d3685e83b03d2"
     ),
+}
+# The held-out split. Read only to choose, build and score the evaluation parts.
+EVAL_SHARDS = {
+    "data/plate/test-00000-of-00001.parquet": (
+        "8e4e44af5ef41a8ab627c902cf9b57a4d0fad2ecdc8e38ce00b7d808b31294d8"
+    ),
+    "data/linearblock/test-00000-of-00001.parquet": (
+        "36f9a5392ca648fc6ec6513056fef420f76996bc5bf450eb2753b2a422a56585"
+    ),
+}
+EVAL_COUNTS = {
+    "plate_all": 25,
+    "plate_lugs": 25,
+    "plate_edges": 20,
+    "linearblock": 20,
+    "plate_holes": 5,
+    "plate_holes_edges": 5,
 }
 BUCKETS = ("plate_holes", "plate_holes_edges", "plate_edges", "linearblock")
 PARTS_PER_BUCKET = 4
@@ -51,10 +67,10 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def ensure_shards(root: Path) -> list[Path]:
+def ensure_shards(root: Path, shards: dict[str, str] = SHARDS) -> list[Path]:
     """Return the pinned shards under root, downloading only those that are absent."""
     paths = []
-    for name, expected in SHARDS.items():
+    for name, expected in shards.items():
         path = root / name
         if not path.exists():
             from huggingface_hub import hf_hub_download
@@ -93,19 +109,24 @@ def _has_required_mix(metas: list[dict]) -> bool:
     )
 
 
-def select_parts(rows: list[dict], seed: int = 20261219) -> list[Part]:
-    """Choose four parts per bucket, redrawing until the required variety is present."""
-    candidates: dict[str, dict[str, tuple[dict, dict]]] = defaultdict(dict)
+def _candidates(rows: list[dict], split: str, buckets) -> dict[str, dict[str, tuple[dict, dict]]]:
+    """Eligible parts by bucket, with one drawing and its metadata for each."""
+    candidates: dict[str, dict[str, tuple[dict, dict]]] = {bucket: {} for bucket in buckets}
     for row in sorted(rows, key=lambda r: r["id"]):
-        if row["split"] != "train" or row["dirty"]:
-            raise ValueError(f"{row['id']} is not a clean training row")
-        if row["bucket"] not in BUCKETS:
+        if row["split"] != split or row["dirty"]:
+            raise ValueError(f"{row['id']} is not a clean {split} row")
+        if row["bucket"] not in candidates:
             continue
         meta = json.loads(row["meta"])
         if is_eligible(meta):
             # Sorted ids put the lowest drawing_idx first.
             candidates[row["bucket"]].setdefault(row["part_id"], (row, meta))
+    return candidates
 
+
+def select_parts(rows: list[dict], seed: int = 20261219) -> list[Part]:
+    """Choose four parts per bucket, redrawing until the required variety is present."""
+    candidates = _candidates(rows, "train", BUCKETS)
     for bucket in BUCKETS:
         if len(candidates[bucket]) < PARTS_PER_BUCKET:
             raise DatasetError(f"not enough eligible parts in {bucket}")
@@ -119,6 +140,19 @@ def select_parts(rows: list[dict], seed: int = 20261219) -> list[Part]:
         if _has_required_mix([meta for _, meta in chosen]):
             return [Part(r["id"], r["part_id"], r["family"], r["bucket"]) for r, _ in chosen]
     raise DatasetError(f"no draw met the required feature mix in {MAX_DRAWS} tries")
+
+
+def select_eval_parts(rows: list[dict], seed: int = 20261219) -> list[Part]:
+    """Choose the held-out parts, with a fixed number from each bucket."""
+    candidates = _candidates(rows, "test", EVAL_COUNTS)
+    rng = random.Random(seed)
+    chosen = []
+    for bucket, count in EVAL_COUNTS.items():
+        available = [row for row, _ in candidates[bucket].values()]
+        if len(available) < count:
+            raise DatasetError(f"{bucket} has {len(available)} eligible parts, need {count}")
+        chosen += sorted(rng.sample(available, count), key=lambda r: r["id"])
+    return [Part(r["id"], r["part_id"], r["family"], r["bucket"]) for r in chosen]
 
 
 def read_rows(shards: list[Path]) -> list[dict]:

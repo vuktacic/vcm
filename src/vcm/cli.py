@@ -5,54 +5,75 @@ import json
 import shlex
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from vcm import codex, dataset
+from vcm import codex, dataset, score
 from vcm.build import build, reference_problem
 from vcm.check import check_pair, describe
 from vcm.convert import InputError, convert
 from vcm.demo import make_server
 from vcm.report import summarise
 from vcm.sandbox import SandboxUnavailable
-from vcm.smoke import ReferenceMismatch, run_smoke
+from vcm.smoke import ReferenceMismatch, rescore, run_parts
 
 DATASET = Path("data/draftforge")
 PARTS = Path("data/parts")
 MANIFEST = Path("configs/smoke_parts.json")
 RUNS = Path("runs/smoke")
+EVAL_MANIFEST = Path("configs/eval_parts.json")
+EVAL_RUNS = Path("runs/eval")
 REFERENCES = Path("runs/references")
 
 
-def load_parts() -> list[dataset.Part]:
-    parts = dataset.load_manifest(MANIFEST)
+def load_parts(manifest: Path) -> list[dataset.Part]:
+    parts = dataset.load_manifest(manifest)
     if missing := [p.id for p in parts if not (PARTS / p.id / "meta.json").exists()]:
-        raise dataset.DatasetError(f"{len(missing)} parts are not extracted; run `vcm fetch`")
+        option = " --eval" if manifest == EVAL_MANIFEST else ""
+        raise dataset.DatasetError(
+            f"{len(missing)} parts are not extracted; run `vcm fetch{option}`"
+        )
     return parts
 
 
-def cmd_fetch(_args: argparse.Namespace) -> int:
+def cmd_fetch(args: argparse.Namespace) -> int:
     print("checking DraftForge files", flush=True)
-    shards = dataset.ensure_shards(DATASET)
-    if not MANIFEST.exists():
-        dataset.write_manifest(dataset.select_parts(dataset.read_rows(shards)), MANIFEST)
-        print(f"wrote {MANIFEST}", flush=True)
-    parts = dataset.load_manifest(MANIFEST)
+    manifest, shard_list, select = (
+        (EVAL_MANIFEST, dataset.EVAL_SHARDS, dataset.select_eval_parts)
+        if args.eval
+        else (MANIFEST, dataset.SHARDS, dataset.select_parts)
+    )
+    shards = dataset.ensure_shards(DATASET, shard_list)
+    if not manifest.exists():
+        dataset.write_manifest(select(dataset.read_rows(shards)), manifest)
+        print(f"wrote {manifest}", flush=True)
+    parts = dataset.load_manifest(manifest)
     dataset.extract(parts, shards, PARTS)
     print(f"{len(parts)} parts ready in {PARTS}")
     return 0
 
 
-def cmd_references(_args: argparse.Namespace) -> int:
-    parts = load_parts()
+def _reference_problem(part: dataset.Part) -> str:
+    """Build a reference model, then make sure it matches its published size and itself."""
+    source, out = PARTS / part.id, REFERENCES / part.id
+    out.mkdir(parents=True, exist_ok=True)
+    result = build(source / "reference.py", out, "reference")
+    check = json.loads((source / "meta.json").read_text())["check"]
+    if problem := reference_problem(result, check):
+        return problem
+    step = out / "reference.step"
+    itself = check_pair(step, step, out / "check.log")
+    return "" if itself.get("orientation_correct") else describe(itself)
+
+
+def cmd_references(args: argparse.Namespace) -> int:
+    parts = load_parts(EVAL_MANIFEST if args.eval else MANIFEST)
     matched = 0
-    for number, part in enumerate(parts, 1):
-        source, out = PARTS / part.id, REFERENCES / part.id
-        out.mkdir(parents=True, exist_ok=True)
-        result = build(source / "reference.py", out, "reference")
-        check = json.loads((source / "meta.json").read_text())["check"]
-        problem = reference_problem(result, check)
-        matched += not problem
-        print(f"[{number}/{len(parts)}] {part.id}: {problem or 'match'}", flush=True)
+    with ThreadPoolExecutor(4) as pool:
+        problems = pool.map(_reference_problem, parts)
+        for number, (part, problem) in enumerate(zip(parts, problems, strict=True), 1):
+            matched += not problem
+            print(f"[{number}/{len(parts)}] {part.id}: {problem or 'match'}", flush=True)
     print(f"{matched}/{len(parts)} match")
     return 0 if matched == len(parts) else 1
 
@@ -107,11 +128,24 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_smoke(args: argparse.Namespace) -> int:
-    run = run_smoke(load_parts(), PARTS, RUNS, args.resume)
+    run = run_parts(load_parts(MANIFEST), PARTS, RUNS, args.resume)
     print(summarise(run))
     print('"Valid" does not mean "correct"; compare the models in the report.')
     print(f"report: {run / 'report.html'}")
     return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    if args.rescore:
+        run = args.rescore
+        rescore(run)
+    else:
+        parts = load_parts(EVAL_MANIFEST)
+        run = run_parts(parts, PARTS, EVAL_RUNS, args.resume, kind="eval")
+    totals = score.totals(run)
+    print(score.summarise(totals))
+    print(f"report: {run / 'report.html'}")
+    return 1 if totals["verdicts"]["not_checked"] else 0
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
@@ -128,10 +162,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vcm", description="Engineering drawings to CAD.")
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
     fetch = commands.add_parser("fetch", help="prepare the smoke-test parts")
+    fetch.add_argument("--eval", action="store_true", help="the 100 held-out parts instead")
     fetch.set_defaults(run=cmd_fetch)
     references = commands.add_parser(
         "references", help="build the reference models and check their published sizes"
     )
+    references.add_argument("--eval", action="store_true", help="the 100 held-out parts instead")
     references.set_defaults(run=cmd_references)
     setup = commands.add_parser("setup-codex", help="create the clean Codex profile")
     setup.set_defaults(run=cmd_setup_codex)
@@ -146,6 +182,13 @@ def main(argv: list[str] | None = None) -> int:
     smoke = commands.add_parser("smoke", help="convert all the selected parts and report")
     smoke.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
     smoke.set_defaults(run=cmd_smoke)
+    evaluate = commands.add_parser("eval", help="convert and check the 100 held-out parts")
+    which = evaluate.add_mutually_exclusive_group()
+    which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
+    which.add_argument(
+        "--rescore", type=Path, metavar="RUN", help="check a saved run again, with no model calls"
+    )
+    evaluate.set_defaults(run=cmd_eval)
     demo = commands.add_parser("demo", help="open a one-page demo in the browser")
     demo.add_argument("--port", type=int, default=8000)
     demo.set_defaults(run=cmd_demo)
