@@ -29,7 +29,6 @@ DISABLED_FEATURES = (
     "view_image",
     "apps",
     "plugins",
-    "multi_agent",
     "memories",
     "image_generation",
     "browser_use",
@@ -46,6 +45,7 @@ model_reasoning_effort = "{EFFORT}"
 model_instructions_file = "PROFILE/instructions.md"
 model_catalog_json = "PROFILE/model-catalog.json"
 web_search = "disabled"
+approval_policy = "never"
 project_doc_max_bytes = 0
 
 [features]
