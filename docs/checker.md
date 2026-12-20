@@ -22,10 +22,11 @@ nuts and knob studs stay in, so some thread notes do appear.
 
 ## Known limits
 
-- **Changes near the tolerance.** A dimension that is 0.004 mm off can move a fillet's centre by more
-  than 0.01 mm. Such a part can be rejected even though its dimension is within tolerance.
-- **Spheres stored as splines.** OpenCascade can measure the size of one about 0.016 mm short, which
-  rejects it. Ordinary CadQuery spheres measure exactly.
+- **Changes near the tolerance.** Some parts are rejected though a dimension is only 0.004 mm off. The
+  small change can move a fillet's centre, or the last hole in a row, by more than 0.01 mm. It can also
+  split one hole through two walls into two holes that no longer line up.
+- **Spheres stored as splines.** OpenCascade can measure the size of one wrongly, by 0.016 mm to the
+  whole sphere's width, which rejects the part. CadQuery's own spheres measure exactly.
 - **STEP files.** OpenCascade can bring a sphere back from STEP as the wrong shape. The checker uses an
   exact copy of the solid instead, and the result notes when the STEP file differs from it.
 - **Not checked.** Tolerances, surface finish, material and notes on the drawing.
