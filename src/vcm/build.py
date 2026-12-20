@@ -76,6 +76,12 @@ def _failure(result: SandboxResult, log: Path, limits: Limits) -> BuildResult | 
     return None
 
 
+def explain_failure(result: SandboxResult, log: Path, limits: Limits) -> str:
+    """Why one of our own workers failed, or "" if it didn't."""
+    failure = _failure(result, log, limits)
+    return failure.detail if failure else ""
+
+
 def build(script: Path, out: Path, side: str, limits: Limits | None = None) -> BuildResult:
     """Run script, then validate, measure and render its result into out/<side>*."""
     limits = limits or Limits()

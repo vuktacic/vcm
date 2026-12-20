@@ -4,10 +4,12 @@ import argparse
 import json
 import shlex
 import sys
+import tempfile
 from pathlib import Path
 
 from vcm import codex, dataset
 from vcm.build import build, reference_problem
+from vcm.check import check_pair, describe
 from vcm.convert import InputError, convert
 from vcm.demo import make_server
 from vcm.report import summarise
@@ -92,6 +94,18 @@ def cmd_convert(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    for path in (args.reference, args.generated):
+        if not path.is_file():
+            raise InputError(f"file not found: {path}")
+    with tempfile.TemporaryDirectory(prefix="vcm-") as tmp:
+        result = check_pair(args.reference, args.generated, Path(tmp, "check.log"))
+    print(describe(result))
+    if result["status"] != "checked":
+        return 2
+    return 0 if result["orientation_correct"] else 1
+
+
 def cmd_smoke(args: argparse.Namespace) -> int:
     run = run_smoke(load_parts(), PARTS, RUNS, args.resume)
     print(summarise(run))
@@ -125,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
     convert_one.add_argument("drawing", type=Path)
     convert_one.add_argument("--out", type=Path, required=True, help="a new or empty folder")
     convert_one.set_defaults(run=cmd_convert)
+    check = commands.add_parser("check", help="check a STEP model against its reference")
+    check.add_argument("reference", type=Path)
+    check.add_argument("generated", type=Path)
+    check.set_defaults(run=cmd_check)
     smoke = commands.add_parser("smoke", help="convert all the selected parts and report")
     smoke.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
     smoke.set_defaults(run=cmd_smoke)

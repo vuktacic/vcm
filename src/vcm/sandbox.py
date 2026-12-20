@@ -41,7 +41,9 @@ def require_tools() -> dict[str, str]:
     return tools
 
 
-def _command(worker: str, input_file: Path, out_dir: Path, limits: Limits) -> list[str]:
+def _command(
+    worker: str, input_file: Path, out_dir: Path, limits: Limits, modules: tuple[Path, ...]
+) -> list[str]:
     tools = require_tools()
     sandboxed_input = f"/work/input{input_file.suffix}"
     # uv links the environment's python through a versionless alias folder, so the
@@ -54,6 +56,7 @@ def _command(worker: str, input_file: Path, out_dir: Path, limits: Limits) -> li
         (alias.resolve(), alias.resolve()),
         (WORKERS / f"{worker}.py", "/work/worker.py"),
         (input_file.resolve(), sandboxed_input),
+        *((module, f"/work/{module.name}") for module in modules),
     ]
     environment = {"HOME": "/tmp", "NUMBA_CACHE_DIR": "/tmp", "LANG": "C.UTF-8"}
     return [
@@ -73,11 +76,19 @@ def _command(worker: str, input_file: Path, out_dir: Path, limits: Limits) -> li
 
 
 def run_worker(
-    worker: str, input_file: Path, out_dir: Path, log: Path, limits: Limits | None = None
+    worker: str,
+    input_file: Path,
+    out_dir: Path,
+    log: Path,
+    limits: Limits | None = None,
+    modules: tuple[Path, ...] = (),
 ) -> SandboxResult:
-    """Run workers/<worker>.py on input_file. out_dir is the only writable folder."""
+    """Run workers/<worker>.py on input_file, which may be a folder.
+
+    out_dir is the only writable folder. modules are our own files the worker imports.
+    """
     limits = limits or Limits()
-    command = _command(worker, input_file, out_dir, limits)
+    command = _command(worker, input_file, out_dir, limits, modules)
     started = time.monotonic()
     with log.open("wb") as output:
         process = subprocess.Popen(

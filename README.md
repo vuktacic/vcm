@@ -56,6 +56,15 @@ Named failures are `model_call_failed`, `bad_response`, `tool_use`, `script_erro
 For a simple visual demo, run `uv run vcm demo` and open <http://localhost:8000>. Choose a drawing,
 and the finished part appears in 3D.
 
+To check a part against a known-good model of it:
+
+```sh
+uv run vcm check reference.step generated.step
+```
+
+This reports whether the shape is right, whether it is the right way round, and what is wrong.
+It compares size, holes, surfaces and any leftover material to 0.01 mm.
+
 ### API-equivalent cost
 
 Conversions use your ChatGPT plan. To see what the same tokens would cost at API prices, point
