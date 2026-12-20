@@ -1,0 +1,102 @@
+{
+  "dataset": "dattasid/draftforge-cad-engineering-drawings",
+  "revision": "3bd33b9146f7e784f68197bdb2c3c10d20596e04",
+  "parts": [
+    {
+      "id": "plate-100044-d0",
+      "part_id": "plate-100044",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-100079-d0",
+      "part_id": "plate-100079",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-100080-d0",
+      "part_id": "plate-100080",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-100098-d0",
+      "part_id": "plate-100098",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "plate-200044-d0",
+      "part_id": "plate-200044",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-200072-d0",
+      "part_id": "plate-200072",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-200074-d0",
+      "part_id": "plate-200074",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-200076-d0",
+      "part_id": "plate-200076",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-600031-d0",
+      "part_id": "plate-600031",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600040-d0",
+      "part_id": "plate-600040",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600048-d0",
+      "part_id": "plate-600048",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-600152-d0",
+      "part_id": "plate-600152",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "linearblock-2100184-d0",
+      "part_id": "linearblock-2100184",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100404-d0",
+      "part_id": "linearblock-2100404",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100485-d0",
+      "part_id": "linearblock-2100485",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100510-d0",
+      "part_id": "linearblock-2100510",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    }
+  ]
+}
