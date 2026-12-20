@@ -33,11 +33,16 @@ class SandboxResult:
     seconds: float
 
 
-def _command(worker: str, input_file: Path, out_dir: Path, limits: Limits) -> list[str]:
+def require_tools() -> dict[str, str]:
+    """Paths of the tools the sandbox needs."""
     tools = {name: shutil.which(name) for name in ("bwrap", "systemd-run", "prlimit")}
     if missing := [name for name, path in tools.items() if path is None]:
         raise SandboxUnavailable(f"required tools not found: {', '.join(missing)}")
+    return tools
 
+
+def _command(worker: str, input_file: Path, out_dir: Path, limits: Limits) -> list[str]:
+    tools = require_tools()
     sandboxed_input = f"/work/input{input_file.suffix}"
     # uv links the environment's python through a versionless alias folder, so the
     # interpreter must be visible both at that alias and at its real location.

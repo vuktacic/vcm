@@ -3,11 +3,13 @@
 import argparse
 import json
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
 from vcm import codex, dataset
 from vcm.build import build, mismatch
+from vcm.convert import InputError, convert
 from vcm.sandbox import SandboxUnavailable
 
 DATASET = Path("data/draftforge")
@@ -59,6 +61,30 @@ def cmd_setup_codex(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_convert(args: argparse.Namespace) -> int:
+    out: Path = args.out
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise InputError(f"{out} is not empty; choose a new folder")
+    existed = out.exists()
+    print("asking Codex for a script, then building it; this can take a few minutes", flush=True)
+    try:
+        result = convert(args.drawing, out)
+    except (codex.RunPaused, KeyboardInterrupt):
+        # Everything in the folder is ours. Clear it so the same command can be repeated.
+        shutil.rmtree(out, ignore_errors=True)
+        if existed:
+            out.mkdir()
+        raise
+    for note in result["unresolved"]:
+        print(f"unresolved: {note}")
+    if result["outcome"] != "ok":
+        print(f"failed: {result['outcome']}: {result['detail']}")
+        return 1
+    print(f"wrote {out / 'generated.py'} and {out / 'generated.step'}")
+    print("This is a valid solid, but it has not been checked against the drawing.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vcm", description="Engineering drawings to CAD.")
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
@@ -70,13 +96,20 @@ def main(argv: list[str] | None = None) -> int:
     references.set_defaults(run=cmd_references)
     setup = commands.add_parser("setup-codex", help="create the clean Codex profile")
     setup.set_defaults(run=cmd_setup_codex)
+    convert_one = commands.add_parser("convert", help="convert one PNG or JPEG drawing")
+    convert_one.add_argument("drawing", type=Path)
+    convert_one.add_argument("--out", type=Path, required=True, help="a new or empty folder")
+    convert_one.set_defaults(run=cmd_convert)
 
     args = parser.parse_args(argv)
     try:
         return args.run(args)
-    except (dataset.DatasetError, SandboxUnavailable) as error:
+    except (dataset.DatasetError, InputError, SandboxUnavailable) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     except codex.RunPaused as paused:
         print(f"paused: {paused}", file=sys.stderr)
         return 3
+    except KeyboardInterrupt:
+        print("stopped", file=sys.stderr)
+        return 130
