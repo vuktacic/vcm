@@ -20,6 +20,10 @@ dev = ["pytest", "ruff"]
 requires = ["uv_build>=0.14,<0.15"]
 build-backend = "uv_build"
 
+[tool.uv]
+# The sandbox mounts the environment read-only, so it can't cache bytecode itself.
+compile-bytecode = true
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

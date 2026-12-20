@@ -1,0 +1,119 @@
+"""Turn a CadQuery script into a validated, measured and rendered STEP model."""
+
+import json
+import shutil
+import stat
+import tempfile
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from vcm.sandbox import Limits, SandboxResult, run_worker
+from vcm.workers import run_script
+from vcm.workers.inspect_step import VIEWS
+
+
+class Outcome(StrEnum):
+    OK = "ok"
+    MODEL_CALL_FAILED = "model_call_failed"
+    BAD_RESPONSE = "bad_response"
+    TOOL_USE = "tool_use"
+    SCRIPT_ERROR = "script_error"
+    TIMEOUT = "timeout"
+    MEMORY_LIMIT = "memory_limit"
+    NO_RESULT = "no_result"
+    INVALID_SOLID = "invalid_solid"
+
+
+@dataclass(frozen=True)
+class Measurements:
+    solid_count: int
+    valid: bool
+    volume_mm3: float
+    bbox_mm: list[float]  # xmin, ymin, zmin, xmax, ymax, zmax as the script placed it
+
+
+@dataclass(frozen=True)
+class BuildResult:
+    outcome: Outcome
+    detail: str = ""
+    measurements: Measurements | None = None
+
+
+def _is_regular_file(path: Path) -> bool:
+    """False for symlinks: a script could otherwise point us at a host file."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _last_line(log: Path) -> str:
+    with log.open("rb") as f:
+        f.seek(max(0, log.stat().st_size - 4096))
+        lines = f.read().decode(errors="replace").splitlines()
+    return next((line.strip()[:500] for line in reversed(lines) if line.strip()), "")
+
+
+def _failure(result: SandboxResult, log: Path, limits: Limits) -> BuildResult | None:
+    if result.timed_out:
+        return BuildResult(Outcome.TIMEOUT, f"stopped after {limits.wall_s:g} s")
+    if result.oom or result.exit_code == run_script.OUT_OF_MEMORY:
+        return BuildResult(Outcome.MEMORY_LIMIT, f"needed more than {limits.memory_mb} MB")
+    if result.exit_code == run_script.NO_RESULT:
+        return BuildResult(Outcome.NO_RESULT, _last_line(log))
+    if result.exit_code != 0:
+        return BuildResult(Outcome.SCRIPT_ERROR, _last_line(log))
+    return None
+
+
+def build(script: Path, out: Path, side: str, limits: Limits | None = None) -> BuildResult:
+    """Run script, then validate, measure and render its result into out/<side>*."""
+    limits = limits or Limits()
+    kept_script, step, log = (out / f"{side}{ext}" for ext in (".py", ".step", ".log"))
+    if script != kept_script:
+        shutil.copyfile(script, kept_script)
+
+    with tempfile.TemporaryDirectory(prefix="vcm-") as tmp:
+        ran, inspected = Path(tmp, "ran"), Path(tmp, "inspected")
+        ran.mkdir()
+        inspected.mkdir()
+
+        if failure := _failure(
+            run_worker("run_script", kept_script, ran, log, limits), log, limits
+        ):
+            return failure
+        if not _is_regular_file(ran / "model.step"):
+            return BuildResult(Outcome.NO_RESULT, "the script ended without producing a model")
+        shutil.copyfile(ran / "model.step", step)
+
+        inspect_log = out / f"{side}-inspect.log"
+        if failure := _failure(
+            run_worker("inspect_step", step, inspected, inspect_log, limits), inspect_log, limits
+        ):
+            return BuildResult(Outcome.INVALID_SOLID, f"inspection failed: {failure.detail}")
+        measured = Measurements(**json.loads((inspected / "measurements.json").read_text()))
+        for view in VIEWS:
+            if (inspected / f"{view}.svg").exists():
+                shutil.copyfile(inspected / f"{view}.svg", out / f"{side}-{view}.svg")
+
+    if measured.solid_count != 1:
+        problem = f"expected 1 solid, found {measured.solid_count} solids"
+    elif not measured.valid:
+        problem = "the solid fails OpenCascade's validity check"
+    elif measured.volume_mm3 <= 0:
+        problem = f"the solid's volume is {measured.volume_mm3:g} mm³"
+    else:
+        return BuildResult(Outcome.OK, "", measured)
+    return BuildResult(Outcome.INVALID_SOLID, problem, measured)
+
+
+def mismatch(measured: Measurements, check: dict) -> str:
+    """Why a reference build disagrees with DraftForge's published values, or ""."""
+    volume = check["volume_mm3"]
+    if abs(measured.volume_mm3 - volume) > 0.001 * volume:
+        return f"volume is {measured.volume_mm3:.3f} mm³, published {volume:.3f}"
+    if any(abs(a - b) > 0.01 for a, b in zip(measured.bbox_mm, check["bbox_mm"], strict=True)):
+        box = [round(v, 3) for v in measured.bbox_mm]
+        return f"bounding box is {box}, published {check['bbox_mm']}"
+    return ""
