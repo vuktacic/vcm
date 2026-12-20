@@ -18,6 +18,11 @@ SAME_ANGLE = math.radians(0.01)
 EDGE_SAMPLES = 180
 SECTORS = 36
 PROBE_MM = 0.05
+TOLERANCE_MM = 0.01
+NEAR_MISS_MM = 0.1
+TOLERANCE_ANGLE = math.radians(0.1)
+OVERLAP_NOISE = 1e-3  # OpenCascade's volumes are off by up to about 0.01%
+AREA_NOISE = 1e-4
 
 
 @dataclass(frozen=True)
@@ -212,18 +217,20 @@ def _all_round_steps(surface: Surface) -> list[Step]:
     return [Step(2 * surface.sizes[0], start, end) for start, end in merged]
 
 
-def is_hole_wall(surface: Surface) -> bool:
-    return surface.kind == "cylinder" and surface.inward and bool(_all_round_steps(surface))
-
-
 def holes(solid: cq.Solid) -> list[Hole]:
     """Every round hole. Coaxial walls, such as a counterbore's, belong to one hole."""
+    return _split_holes(solid)[0]
+
+
+def _split_holes(solid: cq.Solid) -> tuple[list[Hole], list[Surface]]:
+    """The holes, and every surface that isn't a hole's wall."""
     groups: list[tuple[Surface, list[Step]]] = []
+    others = []
     for surface in surfaces(solid):
-        if surface.kind != "cylinder" or not surface.inward:
-            continue
-        steps = _all_round_steps(surface)
+        is_round = surface.kind == "cylinder" and surface.inward
+        steps = _all_round_steps(surface) if is_round else []
         if not steps:
+            others.append(surface)
             continue
         for wall, found in groups:
             if (
@@ -249,4 +256,268 @@ def holes(solid: cq.Solid) -> list[Hole]:
                 open_ends=sum(not solid.isInside(p) for p in ends),
             )
         )
-    return result
+    return result, others
+
+
+# The 24 right-angle rotations, as the images of X and Z. The first leaves the part as drawn.
+_AXES = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0), (0, 0, -1)]
+_PAIRS = [
+    (x, z) for x in _AXES for z in _AXES if sum(a * b for a, b in zip(x, z, strict=True)) == 0
+]
+ROTATIONS = sorted(_PAIRS, key=lambda pair: pair != ((1, 0, 0), (0, 0, 1)))
+
+
+@dataclass(frozen=True)
+class Requirement:
+    name: str
+    passed: bool
+    problems: list[str]
+
+
+@dataclass(frozen=True)
+class Comparison:
+    shape_correct: bool
+    orientation_correct: bool
+    mirrored: bool
+    rotation: tuple  # images of X and Z that bring the generated part closest to the reference
+    iou: float
+    requirements: list[Requirement]
+    near_miss_shape_correct: bool
+    holes_matched: int
+    holes_missed: int
+    holes_extra: int
+    size_error_mm: list[float]
+
+
+class CheckFailed(Exception):
+    """The geometry kernel gave an answer that can't be right."""
+
+
+def placed(solid: cq.Solid, rotation: tuple = ROTATIONS[0]) -> cq.Solid:
+    """Rotate the solid, then put its minimum corner at the origin."""
+    x, z = rotation
+    turned = solid.moved(cq.Location(cq.Plane((0, 0, 0), xDir=x, normal=z)))
+    box = turned.BoundingBox()
+    return turned.translate(Vector(-box.xmin, -box.ymin, -box.zmin))
+
+
+def mirrored(solid: cq.Solid) -> cq.Solid:
+    return solid.mirror("YZ").Solids()[0]
+
+
+def _size(solid: cq.Solid) -> list[float]:
+    box = solid.BoundingBox()
+    return [box.xlen, box.ylen, box.zlen]
+
+
+def _overlap(reference: cq.Solid, generated: cq.Solid) -> float:
+    common = reference.intersect(generated).Volume()
+    overlap = common / (reference.Volume() + generated.Volume() - common)
+    if not -OVERLAP_NOISE <= overlap <= 1 + OVERLAP_NOISE:
+        raise CheckFailed(f"impossible overlap of {overlap:.4f}")
+    return min(max(overlap, 0), 1)
+
+
+def _leftovers(reference: cq.Solid, generated: cq.Solid) -> list[tuple[str, float, Vector]]:
+    """Each piece of missing or extra material, with its thickness and centre."""
+    pieces = []
+    for word, whole, other in (
+        ("missing", reference, generated),
+        ("extra", generated, reference),
+    ):
+        rest = whole.cut(other)
+        kept = whole.intersect(other).Volume()
+        if abs(whole.Volume() - kept - rest.Volume()) > OVERLAP_NOISE * whole.Volume():
+            raise CheckFailed(f"the {word} material doesn't add up")
+        pieces += [(word, 2 * s.Volume() / s.Area(), s.Center()) for s in rest.Solids()]
+    return pieces
+
+
+def _number(value: float) -> str:
+    return f"{round(value, 3) + 0.0:g}"
+
+
+def _place(point: Vector) -> str:
+    return f"({', '.join(_number(c) for c in point.toTuple())})"
+
+
+def _describe_hole(hole: Hole) -> str:
+    start, end = min(s.start for s in hole.steps), max(s.end for s in hole.steps)
+    diameters = "/".join(f"Ø{_number(s.diameter)}" for s in hole.steps)
+    kind = {0: "closed", 1: "blind", 2: "through"}[hole.open_ends]
+    return f"{diameters} {kind}, depth {_number(end - start)}, at {_place(hole.point)}"
+
+
+def _describe_surface(surface: Surface) -> str:
+    sizes = ""
+    if surface.kind == "cone":
+        sizes = f" {_number(math.degrees(surface.sizes[0]))}°"
+    elif surface.sizes:
+        sizes = " " + "/".join(f"R{_number(r)}" for r in surface.sizes)
+    return f"{surface.kind}{sizes} at {_place(surface.at)}, area {_number(surface.area)} mm²"
+
+
+def _same_hole(a: Hole, b: Hole, mm: float) -> bool:
+    return (
+        a.open_ends == b.open_ends
+        and len(a.steps) == len(b.steps)
+        and angle_between(a.axis, b.axis) <= TOLERANCE_ANGLE
+        and max(
+            distance_to_axis(b.point, a.point, a.axis), distance_to_axis(a.point, b.point, b.axis)
+        )
+        <= mm
+        and all(
+            max(abs(p.diameter - q.diameter), abs(p.start - q.start), abs(p.end - q.end)) <= mm
+            for p, q in zip(a.steps, b.steps, strict=True)
+        )
+    )
+
+
+def _same_area(a: Surface, b: Surface, mm: float) -> bool:
+    allowance = mm * max(a.edge_length, b.edge_length) + AREA_NOISE * a.area
+    return abs(a.area - b.area) <= allowance
+
+
+def _pair(expected: list, found: list, gap, matches) -> tuple[list, list, list]:
+    """Match one to one, closest first. Returns the pairs and what is left of each list."""
+    options = sorted(
+        (gap(a, b), i, j)
+        for i, a in enumerate(expected)
+        for j, b in enumerate(found)
+        if matches(a, b)
+    )
+    used_a, used_b, pairs = set(), set(), []
+    for _, i, j in options:
+        if i not in used_a and j not in used_b:
+            used_a.add(i)
+            used_b.add(j)
+            pairs.append((expected[i], found[j]))
+    return (
+        pairs,
+        [a for i, a in enumerate(expected) if i not in used_a],
+        [b for j, b in enumerate(found) if j not in used_b],
+    )
+
+
+def _hole_gap(a: Hole, b: Hole) -> float:
+    return (a.point - b.point).Length
+
+
+def _could_be_same_hole(a: Hole, b: Hole) -> bool:
+    """Close enough that b is a wrong version of a, not a separate hole."""
+    reach = max(5, *(s.diameter for s in a.steps))
+    return angle_between(a.axis, b.axis) <= TOLERANCE_ANGLE and _hole_gap(a, b) <= reach
+
+
+def _check_holes(expected: list[Hole], found: list[Hole], mm: float):
+    pairs, missed, extra = _pair(expected, found, _hole_gap, lambda a, b: _same_hole(a, b, mm))
+    wrong, missing, invented = _pair(missed, extra, _hole_gap, _could_be_same_hole)
+    problems = [f"expected {_describe_hole(a)}; measured {_describe_hole(b)}" for a, b in wrong] + [
+        f"missing {_describe_hole(a)}" for a in missing
+    ]
+    return (
+        [
+            Requirement("holes", not missed, problems),
+            Requirement(
+                "no_extra_holes", not invented, [f"extra {_describe_hole(b)}" for b in invented]
+            ),
+        ],
+        (len(pairs), len(missed), len(extra)),
+    )
+
+
+def _check_surfaces(expected: list[Surface], found: list[Surface], mm: float) -> Requirement:
+    def matches(a: Surface, b: Surface) -> bool:
+        return same_surface(a, b, mm, TOLERANCE_ANGLE)
+
+    pairs, missing, extra = _pair(expected, found, lambda a, b: abs(a.area - b.area), matches)
+    problems = [
+        f"expected {_describe_surface(a)}; measured {_describe_surface(b)}"
+        for a, b in pairs
+        if not _same_area(a, b, mm)
+    ]
+    for word, group in (("missing", missing), ("extra", extra)):
+        # A strip narrower than the tolerance isn't a feature.
+        problems += [f"{word} {_describe_surface(s)}" for s in group if s.area > mm * s.edge_length]
+    return Requirement("surfaces", not problems, problems)
+
+
+def _evaluate(reference: cq.Solid, generated: cq.Solid, tolerances: tuple[float, ...]):
+    """For each tolerance: the requirements and the numbers of matched, missed and extra holes."""
+    size_a, size_b = _size(reference), _size(generated)
+    holes_a, others_a = _split_holes(reference)
+    holes_b, others_b = _split_holes(generated)
+    pieces = _leftovers(reference, generated)
+    results = []
+    for mm in tolerances:
+        size_problems = [
+            f"{axis} is {_number(b)} mm, expected {_number(a)}"
+            for axis, a, b in zip("XYZ", size_a, size_b, strict=True)
+            if abs(a - b) > mm
+        ]
+        hole_requirements, counts = _check_holes(holes_a, holes_b, mm)
+        left_over = [
+            f"{word} material {_number(thickness)} mm thick near {_place(centre)}"
+            for word, thickness, centre in pieces
+            if thickness > mm
+        ]
+        requirements = [
+            Requirement("size", not size_problems, size_problems),
+            *hole_requirements,
+            _check_surfaces(others_a, others_b, mm),
+            Requirement("nothing_left_over", not left_over, left_over),
+        ]
+        results.append((requirements, counts))
+    return results
+
+
+def _passes(requirements: list[Requirement]) -> bool:
+    return all(r.passed for r in requirements)
+
+
+def _best_orientation(reference: cq.Solid, generated: cq.Solid):
+    """The rotation that passes, else the one with the most overlap. Prefers as drawn."""
+    as_drawn = placed(generated)
+    evaluated = _evaluate(reference, as_drawn, (TOLERANCE_MM, NEAR_MISS_MM))
+    best = (ROTATIONS[0], as_drawn, evaluated)
+    best_overlap = _overlap(reference, as_drawn)
+    if _passes(evaluated[0][0]):
+        return *best, best_overlap
+    size = _size(reference)
+    for rotation in ROTATIONS[1:]:
+        turned = placed(generated, rotation)
+        overlap = _overlap(reference, turned)
+        fits = all(abs(a - b) <= TOLERANCE_MM for a, b in zip(size, _size(turned), strict=True))
+        if fits and overlap > 1 - 0.05:
+            evaluated = _evaluate(reference, turned, (TOLERANCE_MM, NEAR_MISS_MM))
+            if _passes(evaluated[0][0]):
+                return rotation, turned, evaluated, overlap
+        if overlap > best_overlap + OVERLAP_NOISE:
+            best, best_overlap = (rotation, turned, None), overlap
+    rotation, turned, evaluated = best
+    evaluated = evaluated or _evaluate(reference, turned, (TOLERANCE_MM, NEAR_MISS_MM))
+    return rotation, turned, evaluated, best_overlap
+
+
+def compare(reference: cq.Solid, generated: cq.Solid) -> Comparison:
+    """Check every requirement of generated against reference. Never scales either part."""
+    reference = placed(reference)
+    rotation, turned, evaluated, overlap = _best_orientation(reference, generated)
+    (requirements, counts), (near_miss, _) = evaluated
+    correct = _passes(requirements)
+    is_mirrored = not correct and _passes(
+        _best_orientation(reference, mirrored(generated))[2][0][0]
+    )
+    return Comparison(
+        shape_correct=correct,
+        orientation_correct=correct and rotation == ROTATIONS[0],
+        mirrored=is_mirrored,
+        rotation=rotation,
+        iou=overlap,
+        requirements=requirements,
+        near_miss_shape_correct=_passes(near_miss),
+        holes_matched=counts[0],
+        holes_missed=counts[1],
+        holes_extra=counts[2],
+        size_error_mm=[abs(a - b) for a, b in zip(_size(reference), _size(turned), strict=True)],
+    )
