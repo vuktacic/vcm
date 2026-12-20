@@ -110,3 +110,23 @@ def test_missing_sandbox_is_found_before_the_model_call(
     assert cli(drawing, tmp_path / "out") == 2
     assert "bwrap" in capsys.readouterr().err
     assert fake_codex.calls == []
+
+
+def test_interrupted_build_keeps_the_reply(cli, drawing, tmp_path, monkeypatch, capsys):
+    def interrupted(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("vcm.convert.build", interrupted)
+    out = tmp_path / "out"
+    assert cli(drawing, out) == 130
+    assert "box(10, 20, 30" in (out / "response.json").read_text()
+    assert str(out) in capsys.readouterr().out
+
+
+def test_pause_with_the_current_folder_as_out(cli, fake_codex, drawing, tmp_path, monkeypatch):
+    fake_codex.plays({"failure": "You've hit your usage limit."})
+    out = tmp_path / "here"
+    out.mkdir()
+    monkeypatch.chdir(out)
+    assert cli(drawing, ".") == 3
+    assert list(out.iterdir()) == []

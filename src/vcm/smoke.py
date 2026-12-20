@@ -9,7 +9,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from vcm import codex, dataset
-from vcm.build import build, mismatch
+from vcm.build import build, reference_problem
 from vcm.convert import InputError, convert, write_json
 from vcm.report import write_report
 from vcm.sandbox import Limits, require_tools
@@ -77,7 +77,7 @@ def _run_part(source: Path, folder: Path, codex_bin: str) -> dict:
     _set_aside_interrupted(folder)
     reference = build(source / "reference.py", folder, "reference")
     check = json.loads((source / "meta.json").read_text())["check"]
-    problem = reference.detail or mismatch(reference.measurements, check)
+    problem = reference_problem(reference, check)
     if problem:
         raise ReferenceMismatch(f"reference model for {source.name} is wrong: {problem}")
     write_json(folder / "reference.json", asdict(reference.measurements))

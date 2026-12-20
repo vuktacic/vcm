@@ -64,7 +64,12 @@ TOOL_FREE_ENTRY = {
 # Anything else in the event log means the model did more than look and answer.
 TOOL_FREE_ITEMS = {"agent_message", "reasoning", "error"}
 
-# Problems with the account or the network say nothing about the model, so they pause the run.
+# A call that ends without an answer counts against the model only when the message blames
+# the request or the output. Outages come in too many wordings to list, so the rest pause.
+MODEL_FAULTS = (
+    r"content policy|flagged|context (window|length)|invalid (content|output|prompt)"
+    r"|max(imum)? output"
+)
 PAUSES = (
     (r"usage limit|rate limit|quota|\b429\b", "Codex usage limit reached"),
     (
@@ -225,13 +230,18 @@ def generate(drawing: Path, out: Path, codex_bin: str = "codex") -> ModelReply:
     if tools := sorted({str(kind) for kind in items} - TOOL_FREE_ITEMS):
         return ModelReply(Outcome.TOOL_USE, f"used {', '.join(tools)}", usage=usage)
     if timed_out:
-        return ModelReply(Outcome.MODEL_CALL_FAILED, f"no answer after {CALL_TIMEOUT_S} s")
+        detail = f"no answer after {CALL_TIMEOUT_S} s"
+        if problems := [e.get("message", "") for e in events if e.get("type") == "error"]:
+            raise RunPaused(f"{detail}; Codex last reported: {problems[-1]}")
+        return ModelReply(Outcome.MODEL_CALL_FAILED, detail)
     if process.returncode != 0 or not usage:
         message = _failure_message(events, stderr_path.read_text(errors="replace"))
         for pattern, reason in PAUSES:
             if re.search(pattern, message, re.IGNORECASE):
                 raise RunPaused(f"{reason} ({message})")
-        return ModelReply(Outcome.MODEL_CALL_FAILED, message, usage=usage)
+        if re.search(MODEL_FAULTS, message, re.IGNORECASE):
+            return ModelReply(Outcome.MODEL_CALL_FAILED, message, usage=usage)
+        raise RunPaused(f"Codex could not complete the call ({message})")
     try:
         script, unresolved = _parse(response.read_text())
     except (OSError, ValueError) as error:

@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import signal
 import stat
 import tempfile
 from dataclasses import dataclass
@@ -55,6 +56,14 @@ def _last_line(log: Path) -> str:
     return next((line.strip()[:500] for line in reversed(lines) if line.strip()), "")
 
 
+def _ending(exit_code: int) -> str:
+    """Explain a process that died without printing anything."""
+    number = exit_code - 128 if exit_code > 128 else -exit_code
+    if number in set(signal.Signals):
+        return f"crashed with {signal.Signals(number).name}"
+    return f"ended with exit code {exit_code}"
+
+
 def _failure(result: SandboxResult, log: Path, limits: Limits) -> BuildResult | None:
     if result.timed_out:
         return BuildResult(Outcome.TIMEOUT, f"stopped after {limits.wall_s:g} s")
@@ -63,7 +72,7 @@ def _failure(result: SandboxResult, log: Path, limits: Limits) -> BuildResult | 
     if result.exit_code == run_script.NO_RESULT:
         return BuildResult(Outcome.NO_RESULT, _last_line(log))
     if result.exit_code != 0:
-        return BuildResult(Outcome.SCRIPT_ERROR, _last_line(log))
+        return BuildResult(Outcome.SCRIPT_ERROR, _last_line(log) or _ending(result.exit_code))
     return None
 
 
@@ -117,3 +126,10 @@ def mismatch(measured: Measurements, check: dict) -> str:
         box = [round(v, 3) for v in measured.bbox_mm]
         return f"bounding box is {box}, published {check['bbox_mm']}"
     return ""
+
+
+def reference_problem(result: BuildResult, check: dict) -> str:
+    """Why a reference model can't be trusted, or "" when it was built and matches."""
+    if result.outcome is not Outcome.OK:
+        return f"{result.outcome}: {result.detail}"
+    return mismatch(result.measurements, check)

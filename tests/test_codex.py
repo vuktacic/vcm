@@ -1,4 +1,5 @@
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -117,16 +118,34 @@ def test_bad_response(ask, text):
     assert result.usage["output_tokens"] == 1200  # failures still cost tokens
 
 
-def test_turn_failed(ask):
-    result, _ = ask({"failure": "the model produced invalid content"})
+@pytest.mark.parametrize(
+    "message",
+    [
+        "the model produced invalid content",
+        "This request was flagged by our content policy",
+        "Your input exceeds the context window of this model",
+    ],
+)
+def test_failures_caused_by_the_model_count(ask, message):
+    result, _ = ask({"failure": message})
     assert result.outcome is Outcome.MODEL_CALL_FAILED
-    assert result.detail == "the model produced invalid content"
+    assert result.detail == message
 
 
-def test_crash_without_events_reports_stderr(ask):
-    result, _ = ask({"stderr": "thread panicked"})
-    assert result.outcome is Outcome.MODEL_CALL_FAILED
-    assert "thread panicked" in result.detail
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"failure": "Selected model is at capacity. Please try a different model."},
+        {"failure": "exceeded retry limit, last status: 503 Service Unavailable"},
+        {"failure": "unexpected status 502 Bad Gateway"},
+        {"failure": "You're out of credits."},
+        {"failure": "a message nobody has seen before"},
+        {"stderr": "thread panicked"},
+    ],
+)
+def test_other_failures_pause_and_show_the_message(ask, step):
+    with pytest.raises(codex.RunPaused, match=re.escape(next(iter(step.values())))):
+        ask(step)
 
 
 def test_usage_limit_pauses(ask):
@@ -156,6 +175,12 @@ def test_call_timeout(ask, monkeypatch):
     result, _ = ask({"hang": True})
     assert result.outcome is Outcome.MODEL_CALL_FAILED
     assert "1 s" in result.detail
+
+
+def test_timeout_while_reconnecting_pauses(ask, monkeypatch):
+    monkeypatch.setattr(codex, "CALL_TIMEOUT_S", 1)
+    with pytest.raises(codex.RunPaused, match="Reconnecting"):
+        ask({"warning": "Reconnecting... 2/5", "hang": True})
 
 
 def test_settings_change_with_the_cli_version(fake_codex):

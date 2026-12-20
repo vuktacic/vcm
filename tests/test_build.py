@@ -2,7 +2,7 @@
 
 import pytest
 
-from vcm.build import Measurements, Outcome, build, mismatch
+from vcm.build import BuildResult, Measurements, Outcome, build, mismatch, reference_problem
 from vcm.sandbox import Limits
 from vcm.workers.inspect_step import to_view
 
@@ -65,6 +65,23 @@ def test_script_error_detail(run):
     assert result.detail == "ValueError: bad radius"
     assert result.measurements is None
     assert not (out / "generated.step").exists()
+
+
+@pytest.mark.parametrize(
+    ("crash", "detail"),
+    [
+        ("os.kill(os.getpid(), signal.SIGSEGV)", "crashed with SIGSEGV"),
+        ("os._exit(3)", "ended with exit code 3"),
+    ],
+)
+def test_silent_crash_is_explained_and_is_not_a_match(run, crash, detail):
+    result, _ = run("import os, signal\n" + crash)
+    assert (result.outcome, result.detail) == (Outcome.SCRIPT_ERROR, detail)
+    assert detail in reference_problem(result, CHECK)
+
+
+def test_failed_reference_is_never_a_match():
+    assert reference_problem(BuildResult(Outcome.SCRIPT_ERROR), CHECK)
 
 
 def test_timeout_and_memory_outcomes(run, tmp_path):

@@ -64,6 +64,8 @@ def main(scenario: dict, record: Path) -> int:
 
     emit({"type": "thread.started", "thread_id": "fake"})
     emit({"type": "turn.started"})
+    if "warning" in step:
+        emit({"type": "error", "message": step["warning"]})
     if step.get("hang"):
         time.sleep(60)
     if step.get("interrupt"):

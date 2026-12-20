@@ -48,7 +48,7 @@ stops early, for example at a ChatGPT usage limit, resuming keeps the finished p
 | 0 | `convert`: a valid solid was made. `smoke`: every part was attempted |
 | 1 | `convert`: failed, with a named reason. `references`: a model doesn't match |
 | 2 | The input or setup is wrong, and nothing was converted |
-| 3 | Paused by a usage limit, login or connection problem |
+| 3 | Paused: Codex couldn't complete the call, for example a usage limit, login or outage |
 
 Named failures are `model_call_failed`, `bad_response`, `tool_use`, `script_error`, `timeout`,
 `memory_limit`, `no_result` and `invalid_solid`.

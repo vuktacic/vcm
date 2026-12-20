@@ -3,12 +3,11 @@
 import argparse
 import json
 import shlex
-import shutil
 import sys
 from pathlib import Path
 
 from vcm import codex, dataset
-from vcm.build import build, mismatch
+from vcm.build import build, reference_problem
 from vcm.convert import InputError, convert
 from vcm.report import summarise
 from vcm.sandbox import SandboxUnavailable
@@ -48,7 +47,7 @@ def cmd_references(_args: argparse.Namespace) -> int:
         out.mkdir(parents=True, exist_ok=True)
         result = build(source / "reference.py", out, "reference")
         check = json.loads((source / "meta.json").read_text())["check"]
-        problem = result.detail or (result.measurements and mismatch(result.measurements, check))
+        problem = reference_problem(result, check)
         matched += not problem
         print(f"[{number}/{len(parts)}] {part.id}: {problem or 'match'}", flush=True)
     print(f"{matched}/{len(parts)} match")
@@ -73,10 +72,14 @@ def cmd_convert(args: argparse.Namespace) -> int:
     try:
         result = convert(args.drawing, out)
     except (codex.RunPaused, KeyboardInterrupt):
-        # Everything in the folder is ours. Clear it so the same command can be repeated.
-        shutil.rmtree(out, ignore_errors=True)
-        if existed:
-            out.mkdir()
+        if (out / "response.json").exists():
+            print(f"the model's reply is kept in {out}", flush=True)
+        elif out.exists():
+            # Everything inside is ours. Clear it so the same command can be repeated.
+            for path in out.iterdir():
+                path.unlink()
+            if not existed:
+                out.rmdir()
         raise
     for note in result["unresolved"]:
         print(f"unresolved: {note}")
