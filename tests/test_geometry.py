@@ -411,3 +411,70 @@ def test_a_rounded_rim_stored_as_splines_passes():
     assert result.shape_correct, result.requirements
     assert not compare(disc(20, 2.5), as_splines(disc(20, 2.55))).shape_correct
     assert not compare(disc(20, 2.5), as_splines(disc(20, 2.3))).shape_correct
+
+
+PILLOW_BLOCK = """
+base_len = 196
+base_w = 44
+base_t = 16
+center_h = 47
+body_w = 31
+body_r = 40
+foot_w = 104
+hole_d = 17
+slot_len = 26
+hole_dx = 137
+seat_d = 62
+grease_major = 6
+grease_pitch = 1
+result = cq.Workplane("XY").box(base_len, base_w, base_t, centered=(True, True, False))
+foot_x = foot_w / 2
+foot_dist = math.hypot(foot_x, center_h - base_t)
+touch_a = math.atan2(base_t - center_h, foot_x) + math.acos(body_r / foot_dist)
+touch_x, touch_z = body_r * math.cos(touch_a), center_h + body_r * math.sin(touch_a)
+result = result.union(
+    cq.Workplane("XZ")
+    .moveTo(-foot_x, base_t)
+    .lineTo(-touch_x, touch_z)
+    .threePointArc((0, center_h + body_r), (touch_x, touch_z))
+    .lineTo(foot_x, base_t)
+    .close()
+    .extrude(body_w / 2, both=True)
+)
+result = result.cut(
+    cq.Workplane("XY")
+    .pushPoints([(-hole_dx / 2, 0), (hole_dx / 2, 0)])
+    .slot2D(slot_len, hole_d)
+    .extrude(base_t)
+)
+result = result.cut(
+    cq.Workplane("XY")
+    .sphere(seat_d / 2)
+    .translate((0, 0, center_h))
+)
+grease_d = grease_major - grease_pitch
+result = result.cut(
+    cq.Workplane("XY", origin=(0, 0, center_h))
+    .circle(grease_d / 2)
+    .extrude(body_r + 1)
+)
+"""
+
+
+def test_a_hole_into_a_split_ball_seat_is_open(tmp_path):
+    """OpenCascade can say the whole empty seat is "on a surface" once its ball is in two."""
+
+    def stored(solid):
+        solid.exportBrep(str(tmp_path / "part.brep"))
+        return cq.Workplane(obj=cq.Shape.importBrep(str(tmp_path / "part.brep"))).combine().val()
+
+    made = {"cq": cq, "math": math}
+    exec(PILLOW_BLOCK, made)
+    body = stored(made["result"].combine().val().Solids()[0]).Solids()[0]
+    box = body.BoundingBox()
+    corner = cq.Vector(box.xmin - 1, box.ymin - 1, box.zmin - 1)
+    half = cq.Solid.makeBox(0.37 * box.xlen + 1, box.ylen + 2, box.zlen + 2, corner)
+    split = stored(body.intersect(half).fuse(body.cut(half)).Solids()[0]).Solids()[0]
+    assert [h.open_ends for h in holes(split)] == [2]
+    result = compare(body, split)
+    assert result.shape_correct, result.requirements

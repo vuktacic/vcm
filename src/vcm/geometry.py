@@ -12,10 +12,12 @@ import cadquery as cq
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepClass import BRepClass_FaceClassifier
+from OCP.BRepClass3d import BRepClass3d_SolidClassifier
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp
+from OCP.BRepIntCurveSurface import BRepIntCurveSurface_Inter
 from OCP.GeomLib import GeomLib_IsPlanarSurface
-from OCP.gp import gp_Cone, gp_Cylinder, gp_Pnt, gp_Pnt2d, gp_Sphere, gp_Vec
+from OCP.gp import gp_Cone, gp_Cylinder, gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d, gp_Sphere, gp_Vec
 from OCP.GProp import GProp_GProps
 from OCP.ShapeAnalysis import ShapeAnalysis_CanonicalRecognition, ShapeAnalysis_Surface
 from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
@@ -35,6 +37,14 @@ BOOLEAN_TOLERANCES = (None, 1e-4, 1e-3, 5e-3)
 OVERLAP_NOISE = 1e-3  # OpenCascade's volumes are off by up to about 0.01%
 AREA_NOISE = 1e-4
 PROJECTION_MM = 1e-4
+# Directions unlikely to run along a part's own faces, for telling inside from outside.
+SKEW_LINES = (
+    (0.83, 0.31, 0.47),
+    (-0.39, 0.71, 0.59),
+    (0.27, -0.53, 0.81),
+    (-0.61, -0.43, -0.67),
+    (0.49, 0.77, -0.41),
+)
 INTEGRATION = 1e-6  # relative error allowed in areas and volumes
 MESH_MM, MESH_ANGLE = 0.1, 0.3  # spacing of the points used to measure distances
 
@@ -301,10 +311,38 @@ def _split_holes(solid: cq.Solid) -> tuple[list[Hole], list[Surface]]:
                 steps=tuple(sorted(steps, key=lambda s: (s.start, s.diameter))),
                 axis=axis,
                 point=wall.at + axis * ((start + end) / 2 - level),
-                open_ends=sum(not solid.isInside(p) for p in ends),
+                open_ends=sum(not _is_inside(solid, p) for p in ends),
             )
         )
     return result, others
+
+
+def _is_inside(solid: cq.Solid, point: Vector) -> bool:
+    """Whether a point is in or on the material.
+
+    OpenCascade can say that a whole empty region is "on a surface". When nothing is near the
+    point, count how often lines from it cross the boundary instead: an odd number is inside.
+    """
+    where = gp_Pnt(*point.toTuple())
+    state = BRepClass3d_SolidClassifier(solid.wrapped, where, PROJECTION_MM).State()
+    if state != TopAbs_ON:
+        return state == TopAbs_IN
+    boundary = cq.Compound.makeCompound(solid.Faces())
+    if cq.Vertex.makeVertex(*point.toTuple()).distance(boundary) <= TOLERANCE_MM:
+        return True
+    odd = 0
+    for direction in SKEW_LINES:
+        crossings = BRepIntCurveSurface_Inter()
+        crossings.Init(boundary.wrapped, gp_Lin(where, gp_Dir(*direction)), PROJECTION_MM)
+        along = []
+        while crossings.More():
+            if crossings.W() > 0:
+                along.append(crossings.W())
+            crossings.Next()
+        along.sort()
+        # A line through the edge between two faces meets both at one place.
+        odd += sum(b - a > SAME_MM for a, b in zip([-1, *along], along, strict=False)) % 2
+    return odd > len(SKEW_LINES) / 2
 
 
 # The 24 right-angle rotations, as the images of X and Z. The first leaves the part as drawn.
