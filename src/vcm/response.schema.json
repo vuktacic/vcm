@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "script": {
+      "type": "string",
+      "description": "Complete, executable CadQuery Python source that assigns the part to `result`."
+    },
+    "unresolved": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Each dimension or feature that is missing, ambiguous or unreadable, and the assumption made. Empty if there are none."
+    }
+  },
+  "required": ["script", "unresolved"],
+  "additionalProperties": false
+}

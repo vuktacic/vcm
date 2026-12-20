@@ -2,10 +2,11 @@
 
 import argparse
 import json
+import shlex
 import sys
 from pathlib import Path
 
-from vcm import dataset
+from vcm import codex, dataset
 from vcm.build import build, mismatch
 from vcm.sandbox import SandboxUnavailable
 
@@ -49,6 +50,15 @@ def cmd_references(_args: argparse.Namespace) -> int:
     return 0 if matched == len(parts) else 1
 
 
+def cmd_setup_codex(_args: argparse.Namespace) -> int:
+    codex.write_profile()
+    home = shlex.quote(str(codex.PROFILE))
+    print(f"Clean Codex profile ready in {codex.PROFILE}\n")
+    print("Log in to it once. Your normal Codex setup is not affected:\n")
+    print(f"  HOME={home} CODEX_HOME={home} codex login")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vcm", description="Engineering drawings to CAD.")
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
@@ -58,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
         "references", help="build the reference models and check their published sizes"
     )
     references.set_defaults(run=cmd_references)
+    setup = commands.add_parser("setup-codex", help="create the clean Codex profile")
+    setup.set_defaults(run=cmd_setup_codex)
 
     args = parser.parse_args(argv)
     try:
@@ -65,3 +77,6 @@ def main(argv: list[str] | None = None) -> int:
     except (dataset.DatasetError, SandboxUnavailable) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    except codex.RunPaused as paused:
+        print(f"paused: {paused}", file=sys.stderr)
+        return 3
