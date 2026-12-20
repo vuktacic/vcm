@@ -4,6 +4,7 @@ import math
 
 import cadquery as cq
 import pytest
+from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
 
 from vcm import geometry
 from vcm.geometry import ROTATIONS, compare, holes, mirrored, placed, surfaces
@@ -29,6 +30,34 @@ def split(part, at=13.3):
     glued = halves[0].fuse(halves[1], glue=False).Solids()
     assert len(glued) == 1 and len(glued[0].Faces()) > len(solid.Faces())
     return glued[0]
+
+
+def as_splines(solid):
+    """The same shape with every face stored as a spline, as some fillets and lofts are."""
+    converted = BRepBuilderAPI_NurbsConvert(solid.wrapped, True).Shape()
+    result = cq.Shape.cast(converted).Solids()[0]
+    assert {f.geomType() for f in result.Faces()} == {"BSPLINE"}
+    return result
+
+
+def rounded():
+    """Flat, cylindrical, conical and spherical faces, with nothing symmetric."""
+    part = drill(plate(), 8, 8, 5).edges("|Z and >X and >Y").fillet(6)
+    cone = cq.Solid.makeCone(4, 2, 4, cq.Vector(28, 10, 10), cq.Vector(0, 0, -1))
+    ball = cq.Workplane("XY", origin=(14, 20, 10)).sphere(3)
+    return part.cut(cq.Workplane(obj=cone)).cut(ball).val()
+
+
+def test_faces_stored_as_splines_count_as_what_they_are():
+    result = compare(rounded(), as_splines(rounded()))
+    assert result.orientation_correct, failed(result)
+    assert result.holes_matched == 1
+
+
+def test_an_oval_hole_stored_as_a_spline_is_not_round():
+    oval = cq.Workplane("XY", origin=(8, 8, 0)).ellipse(2.5, 2.48).extrude(10)
+    result = compare(drill(plate(), 8, 8, 5).val(), as_splines(plate().cut(oval).val()))
+    assert not result.shape_correct
 
 
 def test_split_faces_count_once():
@@ -263,10 +292,51 @@ def test_kernel_error_does_not_hide_a_wrong_hole(monkeypatch):
     assert result.rotation == ROTATIONS[0] and result.holes_matched == 2
 
 
-def test_kernel_error_is_never_a_pass(monkeypatch):
+def test_kernel_error_falls_back_to_distances(monkeypatch):
     fail_kernel(monkeypatch, lambda solid: True)
-    with pytest.raises(geometry.CheckFailed):
-        compare(bracket(), bracket())
+    result = compare(bracket(), split(cq.Workplane(obj=bracket())))
+    assert result.orientation_correct and result.iou is None
+    turned = compare(bracket(), placed(bracket(), ROTATIONS[5]))
+    assert turned.shape_correct and not turned.orientation_correct
+
+
+def test_kernel_that_sees_no_overlap_is_overruled(monkeypatch):
+    """It can say that two copies of one part share nothing, with every operation agreeing."""
+    monkeypatch.setattr(geometry, "_boolean", lambda a, b: (0, a, b))
+    result = compare(bracket(), bracket())
+    assert result.orientation_correct and result.iou is None
+    assert not compare(bracket(), bracket(diameter=6)).shape_correct
+
+
+@pytest.mark.parametrize("height", [0.05, -0.05])
+def test_distances_find_small_material(height):
+    whole = plate().val()
+    tool = cq.Workplane("XY", origin=(20, 15, 10)).circle(1).extrude(height)
+    other = (plate().union(tool) if height > 0 else plate().cut(tool)).val()
+    for pair in ((whole, other), (other, whole)):
+        pieces = geometry._by_distance(*pair)
+        assert pieces and max(thickness for _, thickness, _ in pieces) == pytest.approx(0.05)
+
+
+def test_distances_find_a_filled_cavity():
+    cavity = cq.Workplane("XY").box(2, 2, 2).translate((20, 15, 5))
+    assert geometry._by_distance(plate().cut(cavity).val(), plate().val())
+
+
+@pytest.mark.parametrize("kernel", ["error", "no overlap"])
+def test_explanation_uses_the_orientation_whose_holes_match(monkeypatch, kernel):
+    part = drill(drill(plate(), 8, 8, 5), 30, 12, 8)
+    nearly = part.cut(cq.Workplane("XY").box(1, 1, 10, centered=False))
+    turned = placed(nearly.val(), ROTATIONS[7])
+    if kernel == "error":
+        fail_kernel(monkeypatch, lambda solid: True)
+    else:
+        monkeypatch.setattr(geometry, "_boolean", lambda a, b: (0, a, b))
+        monkeypatch.setattr(geometry, "_rough_overlap", lambda a, b: 0)
+    result = compare(part.val(), turned)
+    assert not result.shape_correct
+    assert (result.holes_matched, result.holes_missed, result.holes_extra) == (2, 0, 0)
+    assert set(failed(result)) == {"surfaces", "nothing_left_over"}
 
 
 def test_booleans_that_disagree_are_rejected(monkeypatch):
@@ -274,3 +344,36 @@ def test_booleans_that_disagree_are_rejected(monkeypatch):
     monkeypatch.setattr(cq.Solid, "intersect", lambda self, *_, **__: nothing.cut(nothing))
     with pytest.raises(geometry.CheckFailed, match="don't agree"):
         geometry._boolean(plate().val(), plate().val())
+
+
+def crank():
+    """A round bar with a bend, where the kernel's distance search is wrong in places."""
+    turn = math.radians(30)
+    middle = (21 * math.sin(turn / 2), 21 - 21 * math.cos(turn / 2))
+    end = (21 * math.sin(turn), 21 - 21 * math.cos(turn))
+    path = (
+        cq.Workplane("XZ")
+        .moveTo(-70, 0)
+        .lineTo(0, 0)
+        .threePointArc(middle, end)
+        .lineTo(end[0] + 80 * math.cos(turn), end[1] + 80 * math.sin(turn))
+        .wire()
+    )
+    return cq.Workplane("YZ", origin=(-70, 0, 0)).circle(10).sweep(path).val()
+
+
+def test_distances_on_a_bent_bar():
+    """A bar with a bend is the same as a copy of itself, but not as a thicker one."""
+    assert not geometry._by_distance(placed(crank()), placed(crank()))
+    thicker = placed(crank().fuse(cq.Solid.makeSphere(10.1, cq.Vector(-30, 0, 0))))
+    assert geometry._by_distance(placed(crank()), thicker)
+
+
+def test_distance_points_lie_on_a_thin_curved_face():
+    """The middle of a mesh triangle can miss a narrow ring altogether."""
+    ring = cq.Workplane("XY").circle(60.2).circle(60).extrude(5)
+    half = ring.intersect(cq.Workplane("XY").box(99, 199, 9).translate((49.5, 0, 0)))
+    for face in half.val().Faces():
+        if face.geomType() == "PLANE":
+            for point in geometry._points(face):
+                assert face.distance(cq.Vertex.makeVertex(*point.toTuple())) < 1e-6

@@ -10,9 +10,12 @@ from dataclasses import dataclass
 import cadquery as cq
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.BRepClass import BRepClass_FaceClassifier
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.GeomLib import GeomLib_IsPlanarSurface
-from OCP.gp import gp_Pnt, gp_Vec
-from OCP.TopAbs import TopAbs_REVERSED
+from OCP.gp import gp_Cone, gp_Cylinder, gp_Pnt, gp_Pnt2d, gp_Sphere, gp_Vec
+from OCP.ShapeAnalysis import ShapeAnalysis_CanonicalRecognition, ShapeAnalysis_Surface
+from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
 
 Vector = cq.Vector
 SAME_MM = 1e-3  # faces this close lie on one surface
@@ -27,6 +30,8 @@ TOLERANCE_ANGLE = math.radians(0.1)
 BOOLEAN_TOLERANCES = (None, 1e-4, 1e-3, 5e-3)
 OVERLAP_NOISE = 1e-3  # OpenCascade's volumes are off by up to about 0.01%
 AREA_NOISE = 1e-4
+PROJECTION_MM = 1e-4
+MESH_MM, MESH_ANGLE = 0.1, 0.3  # spacing of the points used to measure distances
 
 
 @dataclass(frozen=True)
@@ -92,25 +97,41 @@ def _outward_sample(face: cq.Face, adaptor: BRepAdaptor_Surface) -> tuple[Vector
     return _vector(point), normal
 
 
+def _recognise(face: cq.Face) -> tuple[str, object]:
+    """What a face stored as a spline really is. Fillets, lofts and some transforms make these."""
+    if GeomLib_IsPlanarSurface(BRep_Tool.Surface_s(face.wrapped), SAME_MM).IsPlanar():
+        return "PLANE", None
+    recognition = ShapeAnalysis_CanonicalRecognition(face.wrapped)
+    for kind, matches, shape in (
+        ("CYLINDER", recognition.IsCylinder, gp_Cylinder()),
+        ("SPHERE", recognition.IsSphere, gp_Sphere()),
+        ("CONE", recognition.IsCone, gp_Cone()),
+    ):
+        if matches(SAME_MM, shape):
+            return kind, shape
+        recognition.ClearStatus()
+    return "OTHER", None
+
+
 def _read(face: cq.Face) -> Surface:
-    kind = face.geomType()
+    kind, shape = face.geomType(), None
     centre = face.Center()
-    if kind not in ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS"):
-        # Lofts and some transforms store flat faces as splines.
-        if not GeomLib_IsPlanarSurface(BRep_Tool.Surface_s(face.wrapped), SAME_MM).IsPlanar():
-            return Surface("other", centre, None, (), False)
-        kind = "PLANE"
     adaptor = BRepAdaptor_Surface(face.wrapped)
+    if kind not in ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS"):
+        kind, shape = _recognise(face)
+        if kind == "OTHER":
+            return Surface("other", centre, None, (), False)
     point, normal = _outward_sample(face, adaptor)
     if kind == "PLANE":
         return Surface("plane", centre, normal.normalized(), (), False)
     if kind == "SPHERE":
-        sphere = adaptor.Sphere()
+        sphere = shape or adaptor.Sphere()
         middle = _vector(sphere.Location())
         inward = normal.dot(point - middle) < 0
         return Surface("sphere", middle, None, (sphere.Radius(),), inward)
 
-    shape = {"CYLINDER": adaptor.Cylinder, "CONE": adaptor.Cone, "TORUS": adaptor.Torus}[kind]()
+    if not shape:
+        shape = {"CYLINDER": adaptor.Cylinder, "CONE": adaptor.Cone, "TORUS": adaptor.Torus}[kind]()
     origin, axis = _vector(shape.Axis().Location()), _vector(shape.Axis().Direction())
     radial = point - _project(point, origin, axis)
     if kind == "CYLINDER":
@@ -343,6 +364,69 @@ def _boolean(reference: cq.Solid, generated: cq.Solid) -> tuple[float, cq.Shape,
     raise CheckFailed("the overlap, leftover material and union don't agree")
 
 
+def _points(face: cq.Face) -> list[Vector]:
+    """Points that lie on the face: its mesh, and inside each triangle if it is flat."""
+    vertices, triangles = face.tessellate(MESH_MM, MESH_ANGLE)
+    if face.geomType() != "PLANE":
+        return vertices
+    # Beside a hollow curve, a triangle's middle can be just off the face.
+    middles = [(vertices[i] + vertices[j] + vertices[k]) / 3 for i, j, k in triangles]
+    return vertices + [
+        middle
+        for middle in middles
+        if BRepClass_FaceClassifier(face.wrapped, gp_Pnt(*middle.toTuple()), PROJECTION_MM).State()
+        in (TopAbs_IN, TopAbs_ON)
+    ]
+
+
+def _gap(point: Vector, faces: list[cq.Face], boundary) -> float:
+    """Distance from a point to a boundary, at most overstated.
+
+    OpenCascade's own search sometimes misses the nearest place on a curved face, so a point
+    that looks too far away is also dropped straight onto each face.
+    """
+    search = BRepExtrema_DistShapeShape(cq.Vertex.makeVertex(*point.toTuple()).wrapped, boundary)
+    nearest = search.Value() if search.IsDone() else math.inf
+    if nearest <= TOLERANCE_MM:
+        return nearest
+    for face in faces:
+        surface = ShapeAnalysis_Surface(BRep_Tool.Surface_s(face.wrapped))
+        adaptor = surface.Surface()
+        uv = surface.ValueOfUV(gp_Pnt(*point.toTuple()), PROJECTION_MM)
+        gap = surface.Value(uv).Distance(gp_Pnt(*point.toTuple()))
+        # An angle can come back a full turn outside the face's own range.
+        turns = [
+            gp_Pnt2d(uv.X() + i * math.tau * u_turns, uv.Y() + j * math.tau * v_turns)
+            for u_turns, v_turns in [(adaptor.IsUPeriodic(), adaptor.IsVPeriodic())]
+            for i in ((-1, 0, 1) if u_turns else (0,))
+            for j in ((-1, 0, 1) if v_turns else (0,))
+        ]
+        if gap < nearest and any(
+            BRepClass_FaceClassifier(face.wrapped, turn, PROJECTION_MM).State()
+            in (TopAbs_IN, TopAbs_ON)
+            for turn in turns
+        ):
+            nearest = gap
+    return nearest
+
+
+def _by_distance(reference: cq.Solid, generated: cq.Solid) -> list[tuple[str, float, Vector]]:
+    """Where either boundary is off the other, for solids the booleans can't handle.
+
+    Returns one entry per face that strays, as (word, distance, place).
+    """
+    pieces = []
+    for word, solid, other in (("missing", reference, generated), ("extra", generated, reference)):
+        faces = other.Faces()
+        boundary = cq.Compound.makeCompound(faces).wrapped
+        for face in solid.Faces():
+            gaps = [(_gap(point, faces, boundary), i) for i, point in enumerate(_points(face))]
+            worst, i = max(gaps)
+            if worst > TOLERANCE_MM:
+                pieces.append((word, worst, _points(face)[i]))
+    return pieces
+
+
 def _rough_overlap(reference: cq.Solid, generated: cq.Solid) -> float:
     """Unverified, so only good for choosing which orientation to describe."""
     try:
@@ -504,16 +588,23 @@ def _evaluate(a: _Features, b: _Features) -> _Evaluation:
         common, missing, extra = _boolean(a.solid, b.solid)
     except CheckFailed as error:
         if _passes(requirements):
-            raise
-        # Already wrong, so the verdict doesn't depend on what couldn't be measured.
-        unknown = Requirement("nothing_left_over", False, [f"not measured: {error}"])
-        return _Evaluation([*requirements, unknown], [*near_miss, unknown], counts, None)
-
-    pieces = [
-        (word, 2 * piece.Volume() / piece.Area(), piece.Center())
-        for word, rest in (("missing", missing), ("extra", extra))
-        for piece in rest.Solids()
-    ]
+            pieces, overlap = _by_distance(a.solid, b.solid), None
+        else:
+            # Already wrong, so the verdict doesn't depend on what couldn't be measured.
+            unknown = Requirement("nothing_left_over", False, [f"not measured: {error}"])
+            return _Evaluation([*requirements, unknown], [*near_miss, unknown], counts, None)
+    else:
+        pieces = [
+            (word, 2 * piece.Volume() / piece.Area(), piece.Center())
+            for word, rest in (("missing", missing), ("extra", extra))
+            for piece in rest.Solids()
+        ]
+        overlap = common / (a.solid.Volume() + b.solid.Volume() - common)
+        overlap = min(max(overlap, 0), 1)
+        strays = any(thickness > TOLERANCE_MM for _, thickness, _ in pieces)
+        if strays and _passes(requirements) and not _by_distance(a.solid, b.solid):
+            # OpenCascade can be consistently wrong, but the boundaries coincide.
+            pieces, overlap = [], None
 
     def left_over(mm: float) -> Requirement:
         problems = [
@@ -523,12 +614,11 @@ def _evaluate(a: _Features, b: _Features) -> _Evaluation:
         ]
         return Requirement("nothing_left_over", not problems, problems)
 
-    overlap = common / (a.solid.Volume() + b.solid.Volume() - common)
     return _Evaluation(
         [*requirements, left_over(TOLERANCE_MM)],
         [*near_miss, left_over(NEAR_MISS_MM)],
         counts,
-        min(max(overlap, 0), 1),
+        overlap,
     )
 
 
@@ -577,6 +667,23 @@ def _most_alike(a: _Features, generated: cq.Solid, as_drawn: tuple) -> tuple:
     return as_drawn
 
 
+def _holes_fit(a: _Features, b: _Features) -> bool:
+    """Whether the size and every hole agree, whatever else differs."""
+    requirements, (matched, _, _) = _check_features(a, b, TOLERANCE_MM)
+    return matched > 0 and all(r.passed for r in requirements if r.name != "surfaces")
+
+
+def _better_fit(a: _Features, generated: cq.Solid, chosen: tuple) -> tuple:
+    """Matching holes say more about the orientation than overlap, which can be mismeasured."""
+    if _holes_fit(a, chosen[1]):
+        return chosen
+    for rotation in ROTATIONS:
+        b = _features(placed(generated, rotation))
+        if _holes_fit(a, b):
+            return rotation, b, _evaluate(a, b)
+    return chosen
+
+
 def _is_mirrored(a: _Features, generated: cq.Solid) -> bool:
     """Only a diagnosis, so a kernel error means "can't tell" and not "no verdict"."""
     try:
@@ -590,7 +697,9 @@ def compare(reference: cq.Solid, generated: cq.Solid) -> Comparison:
     a, b = _features(placed(reference)), _features(placed(generated))
     chosen = ROTATIONS[0], b, _evaluate(a, b)
     if not _passes(chosen[2].requirements):
-        chosen = _find_passing(a, generated, ROTATIONS[1:]) or _most_alike(a, generated, chosen)
+        chosen = _find_passing(a, generated, ROTATIONS[1:]) or _better_fit(
+            a, generated, _most_alike(a, generated, chosen)
+        )
     rotation, b, evaluation = chosen
     correct = _passes(evaluation.requirements)
     return Comparison(
