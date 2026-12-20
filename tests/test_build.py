@@ -150,3 +150,41 @@ def test_mismatch_tolerances(volume, xmax, expected):
     problem = mismatch(measured, CHECK)
     assert expected in problem
     assert bool(problem) is bool(expected)
+
+
+def test_a_ball_seat_survives_being_saved(tmp_path):
+    """OpenCascade's usual STEP file brings this seat back inside out, 56% too big."""
+    script = tmp_path / "seat.py"
+    script.write_text(
+        "import cadquery as cq\n"
+        "body = cq.Workplane('YZ').circle(56.5).extrude(35)\n"
+        "body = body.cut(cq.Workplane('XY').sphere(40).translate((17.5, 0, 0)))\n"
+        "result = body.cut(cq.Workplane('XY', origin=(27.5, 0, 0)).circle(3.5).extrude(60))\n"
+        "print(result.val().Volume())\n"
+    )
+    made = build(script, tmp_path, "generated")
+    true_volume = float((tmp_path / "generated.log").read_text().split()[0])
+    assert made.outcome == "ok"
+    assert made.measurements.volume_mm3 == pytest.approx(true_volume, rel=1e-5)
+    assert made.measurements.bbox_mm == pytest.approx([0, -56.5, -56.5, 35, 56.5, 56.5], abs=0.01)
+
+
+def test_a_bad_step_file_is_reported_and_not_used(tmp_path):
+    """A correct handle whose STEP file comes back 32% too small, whichever way it is written."""
+    script = tmp_path / "handle.py"
+    script.write_text(
+        "import cadquery as cq\n"
+        "V = cq.Vector\n"
+        "c = V(110.5, 110.5, 20.5)\n"
+        "part = cq.Solid.makeCylinder(17, 40, c - V(0, 0, 20), V(0, 0, 1))\n"
+        "for x, y in ((1, 0), (-1, 0), (0, 1), (0, -1)):\n"
+        "    arm = cq.Solid.makeCylinder(8.5, 90, c, V(x, y, 0))\n"
+        "    ball = cq.Solid.makeSphere(20.5, c + V(x, y, 0) * 90, V(0, 0, 1), -90, 90, 360)\n"
+        "    part = part.fuse(arm).fuse(ball)\n"
+        "part = part.cut(cq.Solid.makeCylinder(6, 43, V(110.5, 110.5, -1), V(0, 0, 1)))\n"
+        "result = part.clean().Solids()[0]\n"
+    )
+    made = build(script, tmp_path, "generated")
+    assert made.outcome == "ok"
+    assert made.measurements.volume_mm3 == pytest.approx(225129.8, rel=1e-5)
+    assert "STEP file differs" in made.note

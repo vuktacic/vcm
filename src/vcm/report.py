@@ -161,6 +161,12 @@ def _table(head: tuple[str, ...], rows: list[tuple]) -> str:
     return f"<table><tr>{cells}</tr>{body}</table>"
 
 
+def _error(found: dict) -> str:
+    if not found["parts"]:
+        return "none measured"
+    return f"{found['median']:.3g} ({found['p90']:.3g}), {found['parts']} parts"
+
+
 def _eval_summary(t: dict) -> str:
     n, holes, notes = t["parts"], t["holes"], t["with_notes"]
     found, expected = holes["matched"], holes["matched"] + holes["missed"]
@@ -177,11 +183,13 @@ def _eval_summary(t: dict) -> str:
             "Run <code>vcm eval --rescore</code> on this run.</strong></p>"
         )
     error = t["mean_size_error_mm"]
+    cost, speed, mean = t["api_cost_usd"], t["model_seconds"], t["averages"]
     main = [
         ("Shape correct", score.rate(t["shape_correct"], n)),
         ("Shape and orientation correct", score.rate(t["correct"], n)),
         ("Shape correct within 0.1 mm instead of 0.01 mm", score.rate(t["near_miss"], n)),
         ("Valid solid", score.rate(t["valid"], n)),
+        ("Script ran and made a shape", score.rate(t["ran"], n)),
     ]
     other = [
         ("Holes right", f"{found} of {expected} in the references"),
@@ -192,17 +200,40 @@ def _eval_summary(t: dict) -> str:
             "Parts where the model noted something unresolved",
             f"{notes['parts']}, of which {notes['shape_correct']} have the right shape",
         ),
-        ("Conversion time", f"{t['seconds'] / 60:.0f} min"),
+        ("Conversion time, including building", f"{t['seconds'] / 60:.0f} min"),
+        (
+            "Time for one model call",
+            f"median {speed['median']:.0f} s, 90% within {speed['p90']:.0f} s"
+            if speed["parts"]
+            else "not recorded",
+        ),
         ("Tokens", f"{t['input_tokens']:,} in, {t['output_tokens']:,} out"),
-        ("Cost at API prices", f"${t['api_cost_usd']:.2f}"),
+        ("Cost at API prices", "none, run locally" if cost is None else f"${cost:.2f}"),
+    ]
+    averages = [
+        (label, f"{100 * mean['shape_correct'][k]:.1f}%", f"{100 * mean['correct'][k]:.1f}%")
+        for k, label in (("micro", "Every part counts equally"), ("macro", "Every family does"))
     ]
     requirements = [
         (name.replace("_", " ").capitalize(), score.rate(count, n))
         for name, count in t["requirements"].items()
     ]
-    groups = [
-        (name, score.rate(g["shape_correct"], g["parts"]), f"{g['correct']} of {g['parts']}")
-        for name, g in t["groups"].items()
+
+    def breakdown(groups: dict) -> list[tuple]:
+        return [
+            (name, score.rate(g["shape_correct"], g["parts"]), f"{g['correct']} of {g['parts']}")
+            for name, g in groups.items()
+        ]
+
+    shown = {
+        "volume_error_percent": "Volume error, %",
+        "surface_mean_mm": "Mean distance between surfaces, mm",
+        "surface_p95_mm": "Distance 95% of the surface is within, mm",
+        "surface_max_mm": "Largest distance found, mm",
+    }
+    errors = [
+        (label, *(_error(t["errors"][which][name]) for which in ("correct_shape", "wrong_shape")))
+        for name, label in shown.items()
     ]
     return f"""<h1>Shape correct: {escape(score.rate(t["shape_correct"], n))}</h1>{warning}
 <p>A part is correct when every requirement matches the reference model. Failed conversions and
@@ -210,7 +241,11 @@ parts without a verdict stay in every total. The range shows how far chance alon
 result from this many parts.</p>
 {_table(("Result", "Parts"), main)}
 {_table(("Requirement", "Parts that pass"), requirements)}
-{_table(("Group", "Shape correct", "Orientation too"), groups)}
+{_table(("Average", "Shape correct", "Orientation too"), averages)}
+{_table(("Family", "Shape correct", "Orientation too"), breakdown(t["families"]))}
+<p class="soft">With so few parts each, a family's rate only hints at where problems are.</p>
+{_table(("Kind of part", "Shape correct", "Orientation too"), breakdown(t["groups"]))}
+{_table(("Median error (90% of parts within)", "Right shape", "Wrong shape"), errors)}
 {_table(("Also measured", ""), other)}
 <p class="soft">Checked by code {escape(", ".join(c[:7] for c in t["checkers"]) or "none")}.</p>"""
 
@@ -226,7 +261,7 @@ def write_report(run: Path) -> Path:
     kind = record.get("kind", "smoke")
     dirty = " with uncommitted changes" if record["git_dirty"] else ""
     if kind == "eval":
-        summary = _eval_summary(score.totals(run))
+        summary = _eval_summary(score.save(run))
 
         def order(part: dict) -> int:
             folder = run / "parts" / part["id"]

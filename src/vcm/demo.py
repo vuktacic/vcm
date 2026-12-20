@@ -7,8 +7,9 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from vcm.codex import RunPaused
+from vcm.codex import Codex
 from vcm.convert import InputError, convert
+from vcm.model import RunPaused
 from vcm.sandbox import SandboxUnavailable, run_worker
 
 PAGE = Path(__file__).with_name("demo.html")
@@ -21,7 +22,7 @@ def _convert(image: bytes, runs: Path, codex_bin: str) -> dict:
         drawing = Path(tmp, "drawing")
         drawing.write_bytes(image)
         try:
-            result = convert(drawing, out, codex_bin)
+            result = convert(drawing, out, Codex(codex_bin))
             if result["outcome"] != "ok":
                 return {"error": f"{result['outcome']}: {result['detail']}"}
             run_worker("mesh", out / "generated.step", Path(tmp), out / "mesh.log")

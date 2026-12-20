@@ -1,6 +1,5 @@
 """One tool-free Codex call per drawing, from a profile isolated from the user's own."""
 
-import hashlib
 import json
 import os
 import re
@@ -8,22 +7,24 @@ import shutil
 import signal
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from vcm.build import Outcome
+from vcm.model import (
+    CALL_TIMEOUT_S,
+    INSTRUCTIONS,
+    PROMPT,
+    SCHEMA,
+    ModelReply,
+    RunPaused,
+    parse_reply,
+    sha256,
+)
 
 MODEL = "gpt-6.3-astra"
 EFFORT = "medium"
-CALL_TIMEOUT_S = 900
 PROFILE = Path.home() / ".local/share/vcm/codex-home"
-PROMPT = Path(__file__).with_name("prompt.md")
-SCHEMA = Path(__file__).with_name("response.schema.json")
-
-INSTRUCTIONS = (
-    "You are an expert mechanical CAD engineer. "
-    "Answer from the attached drawing alone, without using tools.\n"
-)
 DISABLED_FEATURES = (
     "shell_tool",
     "view_image",
@@ -83,19 +84,6 @@ PAUSES = (
 )
 
 
-class RunPaused(Exception):
-    """The call could not be made fairly, so it must not count against the model."""
-
-
-@dataclass(frozen=True)
-class ModelReply:
-    outcome: Outcome
-    detail: str = ""
-    script: str | None = None
-    unresolved: list[str] = field(default_factory=list)
-    usage: dict = field(default_factory=dict)
-
-
 def write_profile(codex_bin: str = "codex") -> None:
     """Write our configuration into PROFILE, leaving any saved login alone."""
     PROFILE.mkdir(parents=True, exist_ok=True, mode=0o700)  # Codex needs it to exist
@@ -133,10 +121,6 @@ def _environment() -> dict[str, str]:
     return {**kept, "HOME": str(PROFILE), "CODEX_HOME": str(PROFILE)}
 
 
-def _sha256(*texts: str) -> str:
-    return hashlib.sha256("\0".join(texts).encode()).hexdigest()
-
-
 def settings(codex_bin: str = "codex") -> dict[str, str]:
     """Everything that must stay the same for two calls to be comparable."""
     write_profile(codex_bin)
@@ -144,11 +128,11 @@ def settings(codex_bin: str = "codex") -> dict[str, str]:
         "model": MODEL,
         "effort": EFFORT,
         "cli_version": _run_codex(codex_bin, "--version"),
-        "prompt_sha256": _sha256(PROMPT.read_text()),
-        "profile_sha256": _sha256(
+        "prompt_sha256": sha256(PROMPT.read_text()),
+        "profile_sha256": sha256(
             CONFIG, INSTRUCTIONS, (PROFILE / "model-catalog.json").read_text()
         ),
-        "schema_sha256": _sha256(SCHEMA.read_text()),
+        "schema_sha256": sha256(SCHEMA.read_text()),
     }
 
 
@@ -171,18 +155,6 @@ def _failure_message(events: list[dict], stderr: str) -> str:
         if event.get("type") == "error":
             return event.get("message", "")
     return stderr.strip()[-500:] or "Codex ended without an answer"
-
-
-def _parse(text: str) -> tuple[str, list[str]]:
-    data = json.loads(text)
-    if not isinstance(data, dict):
-        raise ValueError("the reply is not a JSON object")
-    script, unresolved = data.get("script"), data.get("unresolved")
-    if not isinstance(script, str) or not script.strip():
-        raise ValueError("the reply has no script")
-    if not isinstance(unresolved, list) or not all(isinstance(u, str) for u in unresolved):
-        raise ValueError("`unresolved` is not a list of strings")
-    return script, unresolved
 
 
 def generate(drawing: Path, out: Path, codex_bin: str = "codex") -> ModelReply:
@@ -243,7 +215,20 @@ def generate(drawing: Path, out: Path, codex_bin: str = "codex") -> ModelReply:
             return ModelReply(Outcome.MODEL_CALL_FAILED, message, usage=usage)
         raise RunPaused(f"Codex could not complete the call ({message})")
     try:
-        script, unresolved = _parse(response.read_text())
+        script, unresolved = parse_reply(response.read_text())
     except (OSError, ValueError) as error:
         return ModelReply(Outcome.BAD_RESPONSE, str(error), usage=usage)
     return ModelReply(Outcome.OK, "", script, unresolved, usage)
+
+
+@dataclass(frozen=True)
+class Codex:
+    """The Codex CLI as a model under test."""
+
+    codex_bin: str = "codex"
+
+    def settings(self) -> dict:
+        return settings(self.codex_bin)
+
+    def generate(self, drawing: Path, out: Path) -> ModelReply:
+        return generate(drawing, out, self.codex_bin)

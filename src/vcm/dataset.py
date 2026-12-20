@@ -3,7 +3,9 @@
 import hashlib
 import json
 import random
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from itertools import zip_longest
 from pathlib import Path
 
 REPO = "dattasid/draftforge-cad-engineering-drawings"
@@ -33,11 +35,37 @@ EVAL_COUNTS = {
     "plate_holes": 5,
     "plate_holes_edges": 5,
 }
+# The broad benchmark draws about equally from every family that has suitable parts.
+FAMILIES = (
+    "conrod",
+    "disc",
+    "flangehousing",
+    "graphlink",
+    "hexnut",
+    "key",
+    "knob",
+    "lever",
+    "link",
+    "locknut",
+    "masterrod",
+    "pillowblock",
+    "pin",
+    "plate",
+    "shaft",
+    "square_nut",
+    "wingnut",
+)
+BROAD_COUNTS = {family: 5 if family in ("disc", "square_nut") else 6 for family in FAMILIES}
+# Its reference script makes an invalid solid in this version of CadQuery.
+BAD_REFERENCES = {"flangehousing-2000646"}
 BUCKETS = ("plate_holes", "plate_holes_edges", "plate_edges", "linearblock")
 PARTS_PER_BUCKET = 4
 # "adjustable" is a precaution: those blocks may use a threaded adjuster.
 EXCLUDED_TERMS = {"tapped", "lube", "adjustable"}
 MAX_DRAWS = 10_000
+SHARD_PINS = Path("configs/shards.json")
+USED_TEST_PARTS = Path("configs/used_test_parts.json")
+BROAD_SEED = 20261220
 SELECTION_COLUMNS = [
     "id",
     "part_id",
@@ -100,6 +128,14 @@ def is_eligible(meta: dict) -> bool:
     )
 
 
+def shape_key(family: str, meta: dict) -> str:
+    """The same for two parts of a family with one size and volume: in practice, one shape."""
+    check = meta["check"]
+    box = check["bbox_mm"]
+    size = [round(box[i + 3] - box[i], 2) for i in range(3)]
+    return json.dumps([family, float(f"{check['volume_mm3']:.5g}"), size])
+
+
 def _has_required_mix(metas: list[dict]) -> bool:
     return (
         {m["drawing"]["projection"] for m in metas} == {"first", "third"}
@@ -155,10 +191,67 @@ def select_eval_parts(rows: list[dict], seed: int = 20261219) -> list[Part]:
     return [Part(r["id"], r["part_id"], r["family"], r["bucket"]) for r in chosen]
 
 
+def select_by_family(
+    rows: list[dict], split: str, counts: dict[str, int], used: set[str], seed: int
+) -> list[Part]:
+    """Choose a fixed number of parts per family, taking its buckets in turn.
+
+    Parts in used are never chosen, nor are two of the same shape. Parts with a marked external
+    thread are left out.
+    """
+    buckets = sorted({r["bucket"] for r in rows if r["family"] in counts})
+    candidates = _candidates(rows, split, buckets)
+    families = {r["bucket"]: r["family"] for r in rows}
+    rng, chosen = random.Random(seed), []
+    shapes = {
+        row["part_id"]: shape_key(row["family"], meta)
+        for pairs in candidates.values()
+        for row, meta in pairs.values()
+    }
+    for family, count in counts.items():
+        piles = []
+        for bucket in (b for b in buckets if families[b] == family):
+            pile = [
+                row
+                for part_id, (row, meta) in candidates[bucket].items()
+                if part_id not in used and "thread" not in meta["part"]["complexity_terms"]
+            ]
+            rng.shuffle(pile)
+            # Left out after shuffling, so finding another bad one replaces only that part.
+            piles.append([row for row in pile if row["part_id"] not in BAD_REFERENCES])
+        rng.shuffle(piles)
+        # Simple parts repeat, so only the first of each shape counts.
+        mixed = [row for turn in zip_longest(*piles) for row in turn if row]
+        drawn = list({shapes[row["part_id"]]: row for row in reversed(mixed)}.values())[::-1][
+            :count
+        ]
+        if len(drawn) < count:
+            raise DatasetError(f"{family} has {len(drawn)} suitable parts, need {count}")
+        chosen += sorted(drawn, key=lambda r: r["id"])
+    return [Part(r["id"], r["part_id"], r["family"], r["bucket"]) for r in chosen]
+
+
 def read_rows(shards: list[Path]) -> list[dict]:
     import pyarrow.parquet as pq
 
     return [r for s in shards for r in pq.read_table(s, columns=SELECTION_COLUMNS).to_pylist()]
+
+
+def family_shards(split: str, families: Iterable[str] = FAMILIES) -> dict[str, str]:
+    """The pinned files holding one split of these families."""
+    pins = json.loads(SHARD_PINS.read_text())
+    if pins["revision"] != REVISION:
+        raise DatasetError(f"{SHARD_PINS} was made for a different dataset revision")
+    return {
+        name: digest
+        for name, digest in pins["sha256"].items()
+        if name.split("/")[1] in families and name.split("/")[2].startswith(split)
+    }
+
+
+def used_test_parts() -> set[str]:
+    """Test parts that were already scored or looked at, so are no longer a fair test."""
+    return set(json.loads(USED_TEST_PARTS.read_text())["parts"])
 
 
 def write_manifest(parts: list[Part], path: Path) -> None:
@@ -180,6 +273,8 @@ def extract(parts: list[Part], shards: list[Path], out: Path) -> None:
 
     wanted = {p.id for p in parts}
     for shard in shards:
+        if not wanted:
+            break
         table = pq.read_table(
             shard,
             columns=["id", "image", "script", "meta"],

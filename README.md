@@ -70,19 +70,26 @@ uv run vcm check reference.step generated.step
 This reports whether the shape is right, whether it is the right way round, and what is wrong.
 It compares size, holes, surfaces and any leftover material to 0.01 mm.
 
-### Held-out evaluation
+### Benchmarks
 
-This converts 100 drawings the project never develops against and checks every result:
+There are two, with 100 held-out drawings each. Their scores are never combined.
+
+| Name | Parts |
+|---|---|
+| `narrow` | 80 plates and 20 linear bearing blocks |
+| `broad` | 5 or 6 parts from each of 17 families, such as shafts, nuts, knobs, links and housings |
 
 ```sh
-uv run vcm fetch --eval
-uv run vcm references --eval
-uv run vcm eval
+uv run vcm fetch --eval broad
+uv run vcm references --eval broad
+uv run vcm eval broad                              # about 100 Codex calls
+uv run vcm eval broad --model ollama:qwen3.5:4b    # a local model, on the same terms
 ```
 
-The run makes about 100 Codex calls. If it stops, continue with `vcm eval --resume RUN`. To check a
-saved run again without calling the model, use `vcm eval --rescore RUN`. The parts are listed in
-`configs/eval_parts.json`.
+If a run stops, add `--resume RUN`. To check a saved run again without calling the model, use
+`vcm eval --rescore RUN`, and add `--rebuild` to run its saved scripts again first.
+[docs/benchmarks.md](docs/benchmarks.md) explains the rules, the metrics and what the checker can't
+tell.
 
 ### API-equivalent cost
 

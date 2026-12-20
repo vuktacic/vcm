@@ -8,20 +8,23 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from vcm import codex, dataset, score
+from vcm import benchmark, codex, dataset, ollama, score
+from vcm.benchmark import BENCHMARKS
 from vcm.build import build, reference_problem
-from vcm.check import check_pair, describe
+from vcm.check import best_file, check_pair, describe
 from vcm.convert import InputError, convert
 from vcm.demo import make_server
+from vcm.model import Model, RunPaused
+from vcm.ollama import Ollama
 from vcm.report import summarise
 from vcm.sandbox import SandboxUnavailable
 from vcm.smoke import ReferenceMismatch, rescore, run_parts
+from vcm.validate import validate
 
 DATASET = Path("data/draftforge")
 PARTS = Path("data/parts")
 MANIFEST = Path("configs/smoke_parts.json")
 RUNS = Path("runs/smoke")
-EVAL_MANIFEST = Path("configs/eval_parts.json")
 EVAL_RUNS = Path("runs/eval")
 REFERENCES = Path("runs/references")
 
@@ -29,7 +32,8 @@ REFERENCES = Path("runs/references")
 def load_parts(manifest: Path) -> list[dataset.Part]:
     parts = dataset.load_manifest(manifest)
     if missing := [p.id for p in parts if not (PARTS / p.id / "meta.json").exists()]:
-        option = " --eval" if manifest == EVAL_MANIFEST else ""
+        names = [name for name, b in BENCHMARKS.items() if b.manifest == manifest]
+        option = f" --eval {names[0]}" if names else ""
         raise dataset.DatasetError(
             f"{len(missing)} parts are not extracted; run `vcm fetch{option}`"
         )
@@ -38,17 +42,20 @@ def load_parts(manifest: Path) -> list[dataset.Part]:
 
 def cmd_fetch(args: argparse.Namespace) -> int:
     print("checking DraftForge files", flush=True)
-    manifest, shard_list, select = (
-        (EVAL_MANIFEST, dataset.EVAL_SHARDS, dataset.select_eval_parts)
-        if args.eval
-        else (MANIFEST, dataset.SHARDS, dataset.select_parts)
-    )
-    shards = dataset.ensure_shards(DATASET, shard_list)
+    name = args.eval
+    manifest = BENCHMARKS[name].manifest if name else MANIFEST
+    shards = dataset.ensure_shards(DATASET, benchmark.shards(name) if name else dataset.SHARDS)
     if not manifest.exists():
-        dataset.write_manifest(select(dataset.read_rows(shards)), manifest)
+        if name:
+            parts = benchmark.select(name, shards)
+        else:
+            parts = dataset.select_parts(dataset.read_rows(shards))
+        dataset.write_manifest(parts, manifest)
         print(f"wrote {manifest}", flush=True)
     parts = dataset.load_manifest(manifest)
     dataset.extract(parts, shards, PARTS)
+    if name:
+        benchmark.require_frozen(name, parts, PARTS)
     print(f"{len(parts)} parts ready in {PARTS}")
     return 0
 
@@ -61,13 +68,13 @@ def _reference_problem(part: dataset.Part) -> str:
     check = json.loads((source / "meta.json").read_text())["check"]
     if problem := reference_problem(result, check):
         return problem
-    step = out / "reference.step"
-    itself = check_pair(step, step, out / "check.log")
+    solid = best_file(out, "reference")
+    itself = check_pair(solid, solid, out / "check.log")
     return "" if itself.get("orientation_correct") else describe(itself)
 
 
 def cmd_references(args: argparse.Namespace) -> int:
-    parts = load_parts(EVAL_MANIFEST if args.eval else MANIFEST)
+    parts = load_parts(BENCHMARKS[args.eval].manifest if args.eval else MANIFEST)
     matched = 0
     with ThreadPoolExecutor(4) as pool:
         problems = pool.map(_reference_problem, parts)
@@ -95,7 +102,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
     print("asking Codex for a script, then building it; this can take a few minutes", flush=True)
     try:
         result = convert(args.drawing, out)
-    except (codex.RunPaused, KeyboardInterrupt):
+    except (RunPaused, KeyboardInterrupt):
         if (out / "response.json").exists():
             print(f"the model's reply is kept in {out}", flush=True)
         elif out.exists():
@@ -135,13 +142,44 @@ def cmd_smoke(args: argparse.Namespace) -> int:
     return 0
 
 
+def _model(args: argparse.Namespace) -> Model:
+    if args.model == "codex":
+        return codex.Codex()
+    service, _, name = args.model.partition(":")
+    if service != "ollama" or not name:
+        raise InputError(f"unknown model {args.model}; use codex or ollama:NAME")
+    return Ollama(name, args.ollama_url, args.think)
+
+
+def cmd_validate_checker(args: argparse.Namespace) -> int:
+    parts = load_parts(args.parts)
+    found = validate(parts, PARTS, args.out)
+    for verdict, count in sorted(found["totals"].items()):
+        print(f"{verdict}: {count}")
+    print(f"details: {args.out / 'summary.json'}")
+    return 0
+
+
 def cmd_eval(args: argparse.Namespace) -> int:
+    if args.rebuild and not args.rescore:
+        raise InputError("--rebuild needs --rescore RUN")
     if args.rescore:
         run = args.rescore
-        rescore(run)
+        rescore(run, PARTS if args.rebuild else None)
+    elif not args.benchmark:
+        raise InputError(f"say which benchmark: {' or '.join(BENCHMARKS)}")
     else:
-        parts = load_parts(EVAL_MANIFEST)
-        run = run_parts(parts, PARTS, EVAL_RUNS, args.resume, kind="eval")
+        parts = load_parts(BENCHMARKS[args.benchmark].manifest)
+        benchmark.require_frozen(args.benchmark, parts, PARTS)
+        run = run_parts(
+            parts,
+            PARTS,
+            EVAL_RUNS,
+            args.resume,
+            _model(args),
+            kind="eval",
+            benchmark=args.benchmark,
+        )
     totals = score.totals(run)
     print(score.summarise(totals))
     print(f"report: {run / 'report.html'}")
@@ -162,12 +200,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="vcm", description="Engineering drawings to CAD.")
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
     fetch = commands.add_parser("fetch", help="prepare the smoke-test parts")
-    fetch.add_argument("--eval", action="store_true", help="the 100 held-out parts instead")
+    which_parts = {"choices": BENCHMARKS, "help": "a benchmark's 100 held-out parts instead"}
+    fetch.add_argument("--eval", **which_parts)
     fetch.set_defaults(run=cmd_fetch)
     references = commands.add_parser(
         "references", help="build the reference models and check their published sizes"
     )
-    references.add_argument("--eval", action="store_true", help="the 100 held-out parts instead")
+    references.add_argument("--eval", **which_parts)
     references.set_defaults(run=cmd_references)
     setup = commands.add_parser("setup-codex", help="create the clean Codex profile")
     setup.set_defaults(run=cmd_setup_codex)
@@ -182,13 +221,26 @@ def main(argv: list[str] | None = None) -> int:
     smoke = commands.add_parser("smoke", help="convert all the selected parts and report")
     smoke.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
     smoke.set_defaults(run=cmd_smoke)
-    evaluate = commands.add_parser("eval", help="convert and check the 100 held-out parts")
+    evaluate = commands.add_parser("eval", help="convert and check a benchmark's held-out parts")
+    evaluate.add_argument("benchmark", nargs="?", choices=BENCHMARKS)
+    evaluate.add_argument("--model", default="codex", help="codex, or ollama:NAME for a local one")
+    evaluate.add_argument("--ollama-url", default=ollama.URL, metavar="URL")
+    evaluate.add_argument("--think", action="store_true", help="let an Ollama model think first")
     which = evaluate.add_mutually_exclusive_group()
     which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
     which.add_argument(
         "--rescore", type=Path, metavar="RUN", help="check a saved run again, with no model calls"
     )
+    evaluate.add_argument(
+        "--rebuild", action="store_true", help="with --rescore, run the saved scripts again first"
+    )
     evaluate.set_defaults(run=cmd_eval)
+    trial = commands.add_parser(
+        "validate-checker", help="test the checker on training parts with known answers"
+    )
+    trial.add_argument("--parts", type=Path, default=Path("configs/checker_parts.json"))
+    trial.add_argument("--out", type=Path, default=Path("runs/checker/latest"))
+    trial.set_defaults(run=cmd_validate_checker)
     demo = commands.add_parser("demo", help="open a one-page demo in the browser")
     demo.add_argument("--port", type=int, default=8000)
     demo.set_defaults(run=cmd_demo)
@@ -199,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     except (dataset.DatasetError, InputError, ReferenceMismatch, SandboxUnavailable) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    except codex.RunPaused as paused:
+    except RunPaused as paused:
         print(f"paused: {paused}", file=sys.stderr)
         return 3
     except KeyboardInterrupt:

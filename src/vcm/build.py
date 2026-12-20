@@ -90,11 +90,11 @@ def build(script: Path, out: Path, side: str, limits: Limits | None = None) -> B
     if script != kept_script:
         shutil.copyfile(script, kept_script)
 
+    exact = out / f"{side}.brep"
+    exact.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="vcm-") as tmp:
-        ran, inspected = Path(tmp, "ran"), Path(tmp, "inspected")
+        ran = Path(tmp, "ran")
         ran.mkdir()
-        inspected.mkdir()
-
         if failure := _failure(
             run_worker("run_script", kept_script, ran, log, limits), log, limits
         ):
@@ -102,14 +102,32 @@ def build(script: Path, out: Path, side: str, limits: Limits | None = None) -> B
         if not _is_regular_file(ran / "model.step"):
             return BuildResult(Outcome.NO_RESULT, "the script ended without producing a model")
         shutil.copyfile(ran / "model.step", step)
+        if _is_regular_file(ran / "model.brep"):
+            shutil.copyfile(ran / "model.brep", exact)
 
-        inspect_log = out / f"{side}-inspect.log"
-        ran_inspect = run_worker("inspect_step", step, inspected, inspect_log, limits)
-        failure = explain_failure(ran_inspect, inspect_log, limits)
+    last = _last_line(log)
+    note = last if last.startswith(run_script.WARNING) else ""
+    if exact.exists():
+        # The solid itself comes first, because a STEP file can come back different.
+        result = _inspect(exact, out, side, limits, note)
+        if result.outcome is Outcome.OK:
+            return result
+        exact.unlink()
+    # OpenCascade sometimes repairs a faulty solid on its way through a STEP file.
+    return _inspect(step, out, side, limits, note)
+
+
+def _inspect(model: Path, out: Path, side: str, limits: Limits, note: str) -> BuildResult:
+    """Measure and draw a saved model, and decide whether it is one valid solid."""
+    with tempfile.TemporaryDirectory(prefix="vcm-") as tmp:
+        inspected, log = Path(tmp), out / f"{side}-inspect.log"
+        ran = run_worker("inspect_step", model, inspected, log, limits)
+        failure = explain_failure(ran, log, limits)
         if not (inspected / "measurements.json").exists():
             return BuildResult(Outcome.INVALID_SOLID, f"inspection failed: {failure}")
         measured = Measurements(**json.loads((inspected / "measurements.json").read_text()))
-        note = f"some views could not be drawn: {failure}" if failure else ""
+        if failure:
+            note = "; ".join(filter(None, (note, f"some views could not be drawn: {failure}")))
         for view in VIEWS:
             if (inspected / f"{view}.svg").exists():
                 shutil.copyfile(inspected / f"{view}.svg", out / f"{side}-{view}.svg")

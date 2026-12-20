@@ -54,6 +54,28 @@ def test_faces_stored_as_splines_count_as_what_they_are():
     assert result.holes_matched == 1
 
 
+def test_a_long_bar_stored_as_splines_passes():
+    """OpenCascade's quick area and volume are up to 0.3% off for spline faces."""
+    bar = cq.Workplane("YZ").circle(17.5).extrude(1950).val()
+    result = compare(bar, as_splines(bar))
+    assert result.orientation_correct, failed(result)
+    thicker = cq.Workplane("YZ").circle(17.55).extrude(1950).val()
+    assert not compare(bar, as_splines(thicker)).shape_correct
+
+
+def stepped(upper_radius, upper_at=10):
+    """Two stacked discs on one axis. With equal radii they share one round wall."""
+    lower = cq.Workplane("XY").circle(20).extrude(10)
+    upper = cq.Workplane("XY", origin=(0, 0, upper_at)).circle(upper_radius).extrude(15)
+    return lower.union(upper).cut(cq.Workplane("XY").box(99, 3, 4)).val().Solids()[0]
+
+
+def test_a_wall_made_in_two_pieces_may_differ_within_tolerance():
+    for pair in ((stepped(20), stepped(20.004)), (stepped(20.004), stepped(20))):
+        assert failed(compare(*pair)) == set()
+    assert not compare(stepped(20), stepped(20.03)).shape_correct
+
+
 def test_an_oval_hole_stored_as_a_spline_is_not_round():
     oval = cq.Workplane("XY", origin=(8, 8, 0)).ellipse(2.5, 2.48).extrude(10)
     result = compare(drill(plate(), 8, 8, 5).val(), as_splines(plate().cut(oval).val()))
@@ -377,3 +399,15 @@ def test_distance_points_lie_on_a_thin_curved_face():
         if face.geomType() == "PLANE":
             for point in geometry._points(face):
                 assert face.distance(cq.Vertex.makeVertex(*point.toTuple())) < 1e-6
+
+
+def test_a_rounded_rim_stored_as_splines_passes():
+    """OpenCascade can't tell that a spline is a torus, so compare where the surfaces are."""
+
+    def disc(radius, rounding):
+        return cq.Workplane("XY").circle(radius).extrude(10).edges(">Z").fillet(rounding).val()
+
+    result = compare(disc(20, 2.5), as_splines(disc(20, 2.5)))
+    assert result.shape_correct, result.requirements
+    assert not compare(disc(20, 2.5), as_splines(disc(20, 2.55))).shape_correct
+    assert not compare(disc(20, 2.5), as_splines(disc(20, 2.3))).shape_correct

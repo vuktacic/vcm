@@ -1,6 +1,6 @@
-"""Sandbox B: load a STEP file, measure it and draw four views. Never runs model code.
+"""Sandbox B: load a STEP or BREP file, measure it and draw four views. Never runs model code.
 
-Usage: inspect_step.py STEP OUT_DIR
+Usage: inspect_step.py FILE OUT_DIR
 Writes measurements.json and, when there is exactly one solid, <view>.svg files.
 """
 
@@ -40,12 +40,16 @@ def to_view(view: str, point: tuple[float, float, float]) -> tuple[float, ...]:
 
 
 def main() -> None:
-    step, out_dir = sys.argv[1:]
+    path, out_dir = sys.argv[1:]
     open(f"{out_dir}/.started", "w").close()
 
     import cadquery as cq
 
-    shape = cq.importers.importStep(step).combine().val()
+    if path.endswith(".brep"):
+        loaded = cq.Workplane(obj=cq.Shape.importBrep(path))
+    else:
+        loaded = cq.importers.importStep(path)
+    shape = loaded.combine().val()
     solids = shape.Solids()
     measurements = {"solid_count": len(solids), "valid": False, "volume_mm3": 0, "bbox_mm": []}
     if len(solids) == 1:

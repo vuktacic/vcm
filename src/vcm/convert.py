@@ -7,8 +7,9 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from vcm import codex
 from vcm.build import BuildResult, Outcome, build
+from vcm.codex import Codex
+from vcm.model import Model
 from vcm.sandbox import require_tools
 
 SIGNATURES = {b"\x89PNG\r\n\x1a\n": ".png", b"\xff\xd8\xff": ".jpg"}
@@ -39,17 +40,20 @@ def write_json(path: Path, data: dict) -> None:
     os.replace(temporary, path)
 
 
-def convert(drawing: Path, out: Path, codex_bin: str = "codex") -> dict:
+def convert(drawing: Path, out: Path, model: Model | None = None) -> dict:
     """Convert drawing into out. result.json is written last and marks completion."""
     started = time.monotonic()
     suffix = image_suffix(drawing)
     require_tools()
-    settings = codex.settings(codex_bin)
+    model = model or Codex()
+    settings = model.settings()
     out.mkdir(parents=True, exist_ok=True)
     kept_drawing = out / f"drawing{suffix}"
     shutil.copyfile(drawing, kept_drawing)
 
-    reply = codex.generate(kept_drawing, out, codex_bin)
+    asked = time.monotonic()
+    reply = model.generate(kept_drawing, out)
+    model_seconds = time.monotonic() - asked
     if reply.outcome is Outcome.OK:
         script = out / "generated.py"
         script.write_text(reply.script)
@@ -64,6 +68,7 @@ def convert(drawing: Path, out: Path, codex_bin: str = "codex") -> dict:
         "unresolved": reply.unresolved,
         "usage": reply.usage,
         "seconds": round(time.monotonic() - started, 1),
+        "model_seconds": round(model_seconds, 1),
         "measurements": asdict(built.measurements) if built.measurements else None,
         "settings": settings,
     }

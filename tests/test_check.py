@@ -65,3 +65,15 @@ def test_crash_is_not_a_verdict(step, tmp_path):
     junk.write_text("not a model")
     result = check.check_pair(a, junk, tmp_path / "log")
     assert result["status"] == "not_checked" and result["detail"]
+
+
+def test_error_of_a_bent_bar_is_not_overstated(tmp_path):
+    """OpenCascade's own distance search is up to millimetres wrong on this shape."""
+    from test_geometry import crank
+
+    bar = crank()
+    for name, solid in (("reference", bar), ("generated", bar.translate((5, 0, 0)))):
+        cq.exporters.export(cq.Workplane(obj=solid), str(tmp_path / f"{name}.step"))
+    error = check.measure_error(tmp_path, [[1, 0, 0], [0, 0, 1]])
+    assert error["surface_max_mm"] < 0.01
+    assert error["volume_error_percent"] < 0.001

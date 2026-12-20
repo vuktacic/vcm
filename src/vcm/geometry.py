@@ -5,19 +5,23 @@ Runs inside the sandbox, so it only imports CadQuery and the standard library.
 
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import reduce
 
 import cadquery as cq
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepClass import BRepClass_FaceClassifier
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+from OCP.BRepGProp import BRepGProp
 from OCP.GeomLib import GeomLib_IsPlanarSurface
 from OCP.gp import gp_Cone, gp_Cylinder, gp_Pnt, gp_Pnt2d, gp_Sphere, gp_Vec
+from OCP.GProp import GProp_GProps
 from OCP.ShapeAnalysis import ShapeAnalysis_CanonicalRecognition, ShapeAnalysis_Surface
 from OCP.TopAbs import TopAbs_IN, TopAbs_ON, TopAbs_REVERSED
 
 Vector = cq.Vector
+KINDS = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS")
 SAME_MM = 1e-3  # faces this close lie on one surface
 SAME_ANGLE = math.radians(0.01)
 EDGE_SAMPLES = 180
@@ -31,6 +35,7 @@ BOOLEAN_TOLERANCES = (None, 1e-4, 1e-3, 5e-3)
 OVERLAP_NOISE = 1e-3  # OpenCascade's volumes are off by up to about 0.01%
 AREA_NOISE = 1e-4
 PROJECTION_MM = 1e-4
+INTEGRATION = 1e-6  # relative error allowed in areas and volumes
 MESH_MM, MESH_ANGLE = 0.1, 0.3  # spacing of the points used to measure distances
 
 
@@ -69,6 +74,19 @@ def angle_between(a: Vector, b: Vector) -> float:
 
 def distance_to_axis(point: Vector, on_axis: Vector, axis: Vector) -> float:
     return (point - on_axis).cross(axis).Length
+
+
+def area(face: cq.Face) -> float:
+    """OpenCascade's quick answer, which CadQuery uses, can be 0.3% off for a spline."""
+    found = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face.wrapped, found, INTEGRATION)
+    return found.Mass()
+
+
+def volume(shape: cq.Shape) -> float:
+    found = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape.wrapped, found, INTEGRATION)
+    return found.Mass()
 
 
 def _project(point: Vector, on_axis: Vector, axis: Vector) -> Vector:
@@ -117,7 +135,7 @@ def _read(face: cq.Face) -> Surface:
     kind, shape = face.geomType(), None
     centre = face.Center()
     adaptor = BRepAdaptor_Surface(face.wrapped)
-    if kind not in ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS"):
+    if kind not in KINDS:
         kind, shape = _recognise(face)
         if kind == "OTHER":
             return Surface("other", centre, None, (), False)
@@ -182,16 +200,18 @@ def same_surface(a: Surface, b: Surface, mm: float, angle: float) -> bool:
 def _combine(members: list[tuple[cq.Face, Surface]]) -> Surface:
     first = members[0][1]
     faces = tuple(face for face, _ in members)
-    area = sum(face.Area() for face in faces)
+    areas = [area(face) for face in faces]
+    total = sum(areas)
     # An edge shared by two faces of the group is only where the surface was split.
     edges = [edge for face in faces for edge in face.Edges()]
     uses = Counter(edges)
     edge_length = sum(edge.Length() for edge, count in uses.items() if count == 1)
     at = first.at
     if first.kind in ("plane", "cylinder", "other"):
-        at = sum((s.at * f.Area() for f, s in members), Vector()) * (1 / area)
+        weighted = zip(members, areas, strict=True)
+        at = sum((s.at * size for (_, s), size in weighted), Vector()) * (1 / total)
     return Surface(
-        first.kind, at, first.direction, first.sizes, first.inward, area, edge_length, faces
+        first.kind, at, first.direction, first.sizes, first.inward, total, edge_length, faces
     )
 
 
@@ -344,19 +364,19 @@ def _boolean(reference: cq.Solid, generated: cq.Solid) -> tuple[float, cq.Shape,
     OpenCascade can report no overlap, without an error, for solids a few micrometres
     apart. Its answers are only accepted when the overlap, both cuts and the union agree.
     """
-    a, b = reference.Volume(), generated.Volume()
+    a, b = volume(reference), volume(generated)
     noise = OVERLAP_NOISE * max(a, b)
     for tolerance in BOOLEAN_TOLERANCES:
         try:
-            common = reference.intersect(generated, tol=tolerance).Volume()
+            common = volume(reference.intersect(generated, tol=tolerance))
             missing = reference.cut(generated, tol=tolerance)
             extra = generated.cut(reference, tol=tolerance)
-            union = reference.fuse(generated, tol=tolerance).Volume()
+            union = volume(reference.fuse(generated, tol=tolerance))
         except (ValueError, RuntimeError):  # RuntimeError includes OpenCascade's own errors
             continue
         errors = (
-            a - common - missing.Volume(),
-            b - common - extra.Volume(),
+            a - common - volume(missing),
+            b - common - volume(extra),
             a + b - common - union,
         )
         if max(map(abs, errors)) <= noise:
@@ -379,7 +399,7 @@ def _points(face: cq.Face) -> list[Vector]:
     ]
 
 
-def _gap(point: Vector, faces: list[cq.Face], boundary) -> float:
+def distance_to(point: Vector, faces: list[cq.Face], boundary) -> float:
     """Distance from a point to a boundary, at most overstated.
 
     OpenCascade's own search sometimes misses the nearest place on a curved face, so a point
@@ -420,7 +440,9 @@ def _by_distance(reference: cq.Solid, generated: cq.Solid) -> list[tuple[str, fl
         faces = other.Faces()
         boundary = cq.Compound.makeCompound(faces).wrapped
         for face in solid.Faces():
-            gaps = [(_gap(point, faces, boundary), i) for i, point in enumerate(_points(face))]
+            gaps = [
+                (distance_to(point, faces, boundary), i) for i, point in enumerate(_points(face))
+            ]
             worst, i = max(gaps)
             if worst > TOLERANCE_MM:
                 pieces.append((word, worst, _points(face)[i]))
@@ -430,10 +452,10 @@ def _by_distance(reference: cq.Solid, generated: cq.Solid) -> list[tuple[str, fl
 def _rough_overlap(reference: cq.Solid, generated: cq.Solid) -> float:
     """Unverified, so only good for choosing which orientation to describe."""
     try:
-        common = reference.intersect(generated).Volume()
+        common = volume(reference.intersect(generated))
     except (ValueError, RuntimeError):
         return 0
-    return common / (reference.Volume() + generated.Volume() - common)
+    return common / (volume(reference) + volume(generated) - common)
 
 
 def _number(value: float) -> str:
@@ -529,15 +551,47 @@ def _check_holes(expected: list[Hole], found: list[Hole], mm: float):
     )
 
 
+def _join(a: Surface, b: Surface) -> Surface:
+    return replace(a, area=a.area + b.area, edge_length=a.edge_length + b.edge_length)
+
+
+def _coincide(expected: list[Surface], found: list[Surface], mm: float) -> bool:
+    """Whether two groups of surfaces are in the same place, whatever kind each was read as.
+
+    Only asked when a spline is involved, since not every spline's true kind can be recognised.
+    """
+    ours = [face for surface in expected for face in surface.faces]
+    theirs = [face for surface in found for face in surface.faces]
+    if not ours or not theirs or all(f.geomType() in KINDS for f in ours + theirs):
+        return False
+    if not _same_area(reduce(_join, expected), reduce(_join, found), mm):
+        return False
+    for faces, others in ((ours, theirs), (theirs, ours)):
+        boundary = cq.Compound.makeCompound(others).wrapped
+        if any(distance_to(p, others, boundary) > mm for face in faces for p in _points(face)):
+            return False
+    return True
+
+
 def _check_surfaces(expected: list[Surface], found: list[Surface], mm: float) -> Requirement:
     def matches(a: Surface, b: Surface) -> bool:
         return same_surface(a, b, mm, TOLERANCE_ANGLE)
 
     pairs, missing, extra = _pair(expected, found, lambda a, b: abs(a.area - b.area), matches)
+    # One part may have in two pieces, a hair apart, what the other has in one.
+    for left, side in ((missing, 0), (extra, 1)):
+        for surface in left[:]:
+            for i, pair in enumerate(pairs):
+                if matches(surface, pair[1 - side]):
+                    joined = _join(pair[side], surface)
+                    pairs[i] = (joined, pair[1]) if side == 0 else (pair[0], joined)
+                    left.remove(surface)
+                    break
+    wrong = [(a, b) for a, b in pairs if not _same_area(a, b, mm)]
+    if _coincide([a for a, _ in wrong] + missing, [b for _, b in wrong] + extra, mm):
+        return Requirement("surfaces", True, [])
     problems = [
-        f"expected {_describe_surface(a)}; measured {_describe_surface(b)}"
-        for a, b in pairs
-        if not _same_area(a, b, mm)
+        f"expected {_describe_surface(a)}; measured {_describe_surface(b)}" for a, b in wrong
     ]
     for word, group in (("missing", missing), ("extra", extra)):
         # A strip narrower than the tolerance isn't a feature.
@@ -595,11 +649,11 @@ def _evaluate(a: _Features, b: _Features) -> _Evaluation:
             return _Evaluation([*requirements, unknown], [*near_miss, unknown], counts, None)
     else:
         pieces = [
-            (word, 2 * piece.Volume() / piece.Area(), piece.Center())
+            (word, 2 * volume(piece) / sum(map(area, piece.Faces())), piece.Center())
             for word, rest in (("missing", missing), ("extra", extra))
             for piece in rest.Solids()
         ]
-        overlap = common / (a.solid.Volume() + b.solid.Volume() - common)
+        overlap = common / (volume(a.solid) + volume(b.solid) - common)
         overlap = min(max(overlap, 0), 1)
         strays = any(thickness > TOLERANCE_MM for _, thickness, _ in pieces)
         if strays and _passes(requirements) and not _by_distance(a.solid, b.solid):

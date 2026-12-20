@@ -1,0 +1,108 @@
+{
+  "dataset": "dattasid/draftforge-cad-engineering-drawings",
+  "revision": "3bd33b9146f7e784f68197bdb2c3c10d20596e04",
+  "parts": [
+    {
+      "id": "conrod-2800419-d0",
+      "part_id": "conrod-2800419",
+      "family": "conrod",
+      "bucket": "conrod"
+    },
+    {
+      "id": "disc-300067-d0",
+      "part_id": "disc-300067",
+      "family": "disc",
+      "bucket": "disc_starter"
+    },
+    {
+      "id": "flangehousing-2000237-d0",
+      "part_id": "flangehousing-2000237",
+      "family": "flangehousing",
+      "bucket": "flangehousing"
+    },
+    {
+      "id": "graphlink-2900047-d0",
+      "part_id": "graphlink-2900047",
+      "family": "graphlink",
+      "bucket": "graphlink_easy"
+    },
+    {
+      "id": "hexnut-1200327-d0",
+      "part_id": "hexnut-1200327",
+      "family": "hexnut",
+      "bucket": "hexnut"
+    },
+    {
+      "id": "key-1800647-d0",
+      "part_id": "key-1800647",
+      "family": "key",
+      "bucket": "key"
+    },
+    {
+      "id": "knob-3300638-d0",
+      "part_id": "knob-3300638",
+      "family": "knob",
+      "bucket": "knob"
+    },
+    {
+      "id": "lever-2400103-d0",
+      "part_id": "lever-2400103",
+      "family": "lever",
+      "bucket": "lever_star"
+    },
+    {
+      "id": "link-2600168-d0",
+      "part_id": "link-2600168",
+      "family": "link",
+      "bucket": "link_link"
+    },
+    {
+      "id": "locknut-1400113-d0",
+      "part_id": "locknut-1400113",
+      "family": "locknut",
+      "bucket": "locknut"
+    },
+    {
+      "id": "masterrod-3200553-d0",
+      "part_id": "masterrod-3200553",
+      "family": "masterrod",
+      "bucket": "masterrod"
+    },
+    {
+      "id": "pillowblock-1900147-d0",
+      "part_id": "pillowblock-1900147",
+      "family": "pillowblock",
+      "bucket": "pillowblock"
+    },
+    {
+      "id": "pin-1600073-d0",
+      "part_id": "pin-1600073",
+      "family": "pin",
+      "bucket": "pin"
+    },
+    {
+      "id": "plate-100070-d0",
+      "part_id": "plate-100070",
+      "family": "plate",
+      "bucket": "plate_holes"
+    },
+    {
+      "id": "shaft-500279-d0",
+      "part_id": "shaft-500279",
+      "family": "shaft",
+      "bucket": "shaft_holes"
+    },
+    {
+      "id": "square_nut-1000508-d0",
+      "part_id": "square_nut-1000508",
+      "family": "square_nut",
+      "bucket": "square_nut"
+    },
+    {
+      "id": "wingnut-1101102-d0",
+      "part_id": "wingnut-1101102",
+      "family": "wingnut",
+      "bucket": "wingnut"
+    }
+  ]
+}

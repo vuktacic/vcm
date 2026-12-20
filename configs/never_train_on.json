@@ -1,0 +1,165 @@
+{
+  "note": "Training parts with the same shape as a benchmark part. A model trained on them has seen the answer.",
+  "revision": "3bd33b9146f7e784f68197bdb2c3c10d20596e04",
+  "parts": {
+    "square_nut-1000003": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000047": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000109": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000128": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000140": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000155": [
+      "square_nut-1000679"
+    ],
+    "square_nut-1000159": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000177": [
+      "square_nut-1000054"
+    ],
+    "square_nut-1000179": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000192": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000196": [
+      "square_nut-1000679"
+    ],
+    "square_nut-1000204": [
+      "square_nut-1000054"
+    ],
+    "square_nut-1000216": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000243": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000249": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000260": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000287": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000290": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000299": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000307": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000311": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000337": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000354": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000358": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000365": [
+      "square_nut-1000679"
+    ],
+    "square_nut-1000388": [
+      "square_nut-1000679"
+    ],
+    "square_nut-1000434": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000443": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000485": [
+      "square_nut-1000679"
+    ],
+    "square_nut-1000490": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000493": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000504": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000584": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000593": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000596": [
+      "square_nut-1000054"
+    ],
+    "square_nut-1000615": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000622": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000626": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000642": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000656": [
+      "square_nut-1000054"
+    ],
+    "square_nut-1000675": [
+      "square_nut-1000679"
+    ],
+    "square_nut-1000681": [
+      "square_nut-1000054"
+    ],
+    "square_nut-1000714": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000784": [
+      "square_nut-1000679"
+    ],
+    "square_nut-1000789": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000818": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000895": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000922": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1000925": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000939": [
+      "square_nut-1000710"
+    ],
+    "square_nut-1000958": [
+      "square_nut-1000123"
+    ],
+    "square_nut-1000988": [
+      "square_nut-1000515"
+    ],
+    "square_nut-1001003": [
+      "square_nut-1000710"
+    ]
+  }
+}
