@@ -22,6 +22,8 @@ nuts and knob studs stay in, so some thread notes do appear.
 
 ## Known limits
 
+- **Tilted surfaces.** Matching surfaces must lie within 0.01 mm of each other along their edges, so
+  a long face tilted by even a tiny angle fails. A tilt of 0.02 mm over 200 mm was once accepted.
 - **Changes near the tolerance.** Some parts are rejected though a dimension is only 0.004 mm off. The
   small change can move a fillet's centre, or the last hole in a row, by more than 0.01 mm. It can also
   split one hole through two walls into two holes that no longer line up.

@@ -478,3 +478,16 @@ def test_a_hole_into_a_split_ball_seat_is_open(tmp_path):
     assert [h.open_ends for h in holes(split)] == [2]
     result = compare(body, split)
     assert result.shape_correct, result.requirements
+
+
+@pytest.mark.parametrize("drop", [0.02, 0.1, 0.25])
+def test_a_long_face_tilted_by_a_tiny_angle_is_wrong(drop):
+    """0.1° is the angle allowed, but on a 200 mm face it moves the far end 0.35 mm."""
+
+    def wedge(fall):
+        points = [(0, 0), (200, 0), (200, 10 - fall), (0, 10)]
+        return cq.Workplane("XZ").polyline(points).close().extrude(-20).val()
+
+    result = compare(wedge(0), wedge(drop))
+    assert not result.shape_correct
+    assert compare(wedge(0), wedge(0.004)).shape_correct

@@ -117,7 +117,15 @@ def test_broad_parts_are_held_out():
     assert {p.family for p in broad} == set(dataset.FAMILIES)
     ours = {p.part_id for p in broad}
     assert not ours & dataset.used_test_parts()
-    for name in ("eval", "smoke", "pilot", "checker", "checker_confirm", "checker_confirm2"):
+    for name in (
+        "eval",
+        "smoke",
+        "pilot",
+        "checker",
+        "checker_confirm",
+        "checker_confirm2",
+        "checker_confirm3",
+    ):
         others = dataset.load_manifest(Path(f"configs/{name}_parts.json"))
         assert not ours & {p.part_id for p in others}
 

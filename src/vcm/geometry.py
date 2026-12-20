@@ -27,6 +27,7 @@ KINDS = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS")
 SAME_MM = 1e-3  # faces this close lie on one surface
 SAME_ANGLE = math.radians(0.01)
 EDGE_SAMPLES = 180
+EDGE_STRIDE = 10  # every tenth of those, for comparing two surfaces
 SECTORS = 36
 PROBE_MM = 0.05
 TOLERANCE_MM = 0.01
@@ -611,6 +612,21 @@ def _coincide(expected: list[Surface], found: list[Surface], mm: float) -> bool:
     return True
 
 
+def _furthest_edge(a: Surface, b: Surface) -> float:
+    """How far a's edges stray from b's surface, extended past its own edges.
+
+    Two flat faces can differ by a tiny angle and still be far apart at the end of a long part.
+    """
+    surfaces = [ShapeAnalysis_Surface(BRep_Tool.Surface_s(face.wrapped)) for face in b.faces]
+    furthest = 0.0
+    for face in a.faces:
+        for point in _edge_points(face)[::EDGE_STRIDE]:
+            where = gp_Pnt(*point.toTuple())
+            gap = min(s.Value(s.ValueOfUV(where, PROJECTION_MM)).Distance(where) for s in surfaces)
+            furthest = max(furthest, gap)
+    return furthest
+
+
 def _check_surfaces(expected: list[Surface], found: list[Surface], mm: float) -> Requirement:
     def matches(a: Surface, b: Surface) -> bool:
         return same_surface(a, b, mm, TOLERANCE_ANGLE)
@@ -625,7 +641,12 @@ def _check_surfaces(expected: list[Surface], found: list[Surface], mm: float) ->
                     pairs[i] = (joined, pair[1]) if side == 0 else (pair[0], joined)
                     left.remove(surface)
                     break
-    wrong = [(a, b) for a, b in pairs if not _same_area(a, b, mm)]
+    wrong = [
+        (a, b)
+        for a, b in pairs
+        if not _same_area(a, b, mm)
+        or (a.kind != "other" and max(_furthest_edge(a, b), _furthest_edge(b, a)) > mm)
+    ]
     if _coincide([a for a, _ in wrong] + missing, [b for _, b in wrong] + extra, mm):
         return Requirement("surfaces", True, [])
     problems = [
