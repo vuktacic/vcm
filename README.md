@@ -53,6 +53,17 @@ stops early, for example at a ChatGPT usage limit, resuming keeps the finished p
 Named failures are `model_call_failed`, `bad_response`, `tool_use`, `script_error`, `timeout`,
 `memory_limit`, `no_result` and `invalid_solid`.
 
+### API-equivalent cost
+
+Conversions use your ChatGPT plan. To see what the same tokens would cost at API prices, point
+[ccusage](https://github.com/ccusage/ccusage) at VCM's Codex profile (needs Node.js):
+
+```sh
+CODEX_HOME=~/.local/share/vcm/codex-home npx ccusage@latest codex session
+```
+
+Use `daily` instead of `session` for totals by day. Only VCM's own calls are counted.
+
 ## Development
 
 ```sh

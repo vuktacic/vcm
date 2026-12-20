@@ -195,7 +195,7 @@ def generate(drawing: Path, out: Path, codex_bin: str = "codex") -> ModelReply:
     with tempfile.TemporaryDirectory(prefix="vcm-codex-") as folder:
         shutil.copyfile(drawing, Path(folder, image))
         command = [
-            *(codex_bin, "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-rules"),
+            *(codex_bin, "exec", "--skip-git-repo-check", "--ignore-rules"),
             *("-s", "read-only", "-m", MODEL, "-C", folder),
             *("--output-schema", str(SCHEMA.resolve()), "-i", image),
             *("-o", str(response.resolve()), "--json", "-"),

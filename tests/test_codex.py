@@ -51,7 +51,8 @@ def test_request_is_pinned(ask, fake_codex):
     args = call["args"]
     assert args[args.index("-m") + 1] == "gpt-6.3-astra"
     assert args[args.index("-s") + 1] == "read-only"
-    assert {"--ephemeral", "--ignore-rules", "--json"} <= set(args)
+    assert {"--ignore-rules", "--json"} <= set(args)
+    assert "--ephemeral" not in args  # ccusage reads the saved session logs
     assert "`result`" in call["prompt"]
     config = tomllib.loads((codex.PROFILE / "config.toml").read_text())
     assert config["model_reasoning_effort"] == "medium"
