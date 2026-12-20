@@ -26,6 +26,10 @@ def check_pair(reference: Path, generated: Path, log: Path) -> dict:
         return {"status": "checked", **json.loads((out / "check.json").read_text())}
 
 
+def overlap_text(iou: float | None) -> str:
+    return "could not be measured" if iou is None else f"{iou:.4f}"
+
+
 def describe(result: dict) -> str:
     """The verdicts and every problem, for the terminal."""
     if result["status"] != "checked":
@@ -38,5 +42,5 @@ def describe(result: dict) -> str:
         verdict = "pass" if requirement["passed"] else "FAIL"
         lines.append(f"  {verdict}  {requirement['name'].replace('_', ' ')}")
         lines += [f"        {problem}" for problem in requirement["problems"]]
-    lines.append(f"overlap: {result['iou']:.4f}")
+    lines.append(f"overlap: {overlap_text(result['iou'])}")
     return "\n".join(lines)

@@ -1,8 +1,11 @@
 """Reading and comparing solids. These build small parts directly, without the sandbox."""
 
+import math
+
 import cadquery as cq
 import pytest
 
+from vcm import geometry
 from vcm.geometry import ROTATIONS, compare, holes, mirrored, placed, surfaces
 
 
@@ -184,3 +187,90 @@ def test_symmetric_part_is_reported_as_drawn():
 def test_near_miss():
     result = compare(bracket(), bracket(hole=(15.05, 10)))
     assert not result.shape_correct and result.near_miss_shape_correct
+
+
+def lug(plane, centre, width, height, radius, digits):
+    """A tapered lug on a 12 mm plate. digits rounds the computed tangent point, as a model may."""
+    half = width / 2
+    if half < radius:
+        x, z = half, height - math.sqrt(radius**2 - half**2)
+    else:
+        turn = math.atan2(-height, half) + math.acos(radius / math.hypot(half, height))
+        x, z = radius * math.cos(turn), height + radius * math.sin(turn)
+    if digits:
+        x, z = round(x, digits), round(z, digits)
+    return (
+        plane.moveTo(centre - half, 12)
+        .lineTo(centre + half, 12)
+        .lineTo(centre + x, 12 + z)
+        .threePointArc((centre, 12 + height + radius), (centre - x, 12 + z))
+        .close()
+    )
+
+
+def lugged_plate(digits=None):
+    """Modelled on DraftForge training part plate-400029."""
+    outline = [(10, 0), (160, 0), (170, 10), (170, 65), (160, 75), (10, 75), (0, 65), (0, 10)]
+    part = cq.Workplane("XY").polyline(outline).close().extrude(12)
+    part = part.union(lug(cq.Workplane("YZ"), 38, 10, 18, 8, digits).extrude(12))
+    hub = cq.Workplane("YZ", origin=(12, 0, 0)).center(38, 30).circle(6).extrude(12)
+    part = part.union(hub)
+    part = part.cut(cq.Workplane("YZ").center(38, 30).circle(2).extrude(24))
+    # This order matters: chamfering the hub last is what upsets OpenCascade.
+    rim = [e for e in part.edges("%CIRCLE").vals() if e.radius() == 6 and e.Center().x > 23]
+    part = part.newObject(rim).chamfer(1)
+    back = cq.Workplane("XZ", origin=(0, 75, 0))
+    part = part.union(lug(back, 85, 20, 16, 10, digits).extrude(15))
+    part = part.cut(cq.Workplane("XZ", origin=(0, 75, 0)).center(85, 28).circle(4).extrude(15))
+    for x, y, d in ((36, 55, 16), (133, 22, 14), (143, 42, 6)):
+        part = part.cut(cq.Workplane("XY").center(x, y).circle(d / 2).extrude(12))
+    return part.val().Solids()[0]
+
+
+@pytest.mark.parametrize("digits", [3, 4])
+def test_rounded_tangent_points_pass(digits):
+    """OpenCascade can silently report no overlap for solids a few micrometres apart."""
+    result = compare(lugged_plate(), lugged_plate(digits))
+    assert failed(result) == set()
+    assert result.orientation_correct
+    assert result.iou == pytest.approx(1, abs=1e-3)
+
+
+def test_flat_faces_stored_as_splines_pass():
+    lofted = cq.Workplane("XY").rect(40, 8).workplane(offset=30).rect(20, 8).loft().val()
+    profile = [(-20, 0), (20, 0), (10, 30), (-10, 30)]
+    plain = cq.Workplane("XZ", origin=(0, 4, 0)).polyline(profile).close().extrude(8).val()
+    assert failed(compare(plain, lofted)) == set()
+
+
+def fail_kernel(monkeypatch, when):
+    """Make OpenCascade's booleans fail for the generated solids that match `when`."""
+    real = geometry._boolean
+
+    def _boolean(reference, generated):
+        if when(generated):
+            raise geometry.CheckFailed("kernel error")
+        return real(reference, generated)
+
+    monkeypatch.setattr(geometry, "_boolean", _boolean)
+
+
+def test_kernel_error_does_not_hide_a_wrong_hole(monkeypatch):
+    fail_kernel(monkeypatch, lambda solid: True)
+    result = compare(bracket(), bracket(diameter=6))
+    assert not result.shape_correct and "holes" in failed(result)
+    assert result.iou is None
+    assert result.rotation == ROTATIONS[0] and result.holes_matched == 2
+
+
+def test_kernel_error_is_never_a_pass(monkeypatch):
+    fail_kernel(monkeypatch, lambda solid: True)
+    with pytest.raises(geometry.CheckFailed):
+        compare(bracket(), bracket())
+
+
+def test_booleans_that_disagree_are_rejected(monkeypatch):
+    nothing = cq.Workplane().box(1, 1, 1).val().translate((999, 0, 0))
+    monkeypatch.setattr(cq.Solid, "intersect", lambda self, *_, **__: nothing.cut(nothing))
+    with pytest.raises(geometry.CheckFailed, match="don't agree"):
+        geometry._boolean(plate().val(), plate().val())

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -84,7 +85,9 @@ def _set_aside_interrupted(folder: Path) -> None:
             path.rename(aside / path.name)
 
 
-def _run_part(source: Path, folder: Path, codex_bin: str) -> dict:
+def _run_part(source: Path, run: Path, settings: dict, codex_bin: str) -> dict:
+    """Convert one part, rejecting the result if Codex changed since the run started."""
+    folder = run / "parts" / source.name
     folder.mkdir(parents=True, exist_ok=True)
     _set_aside_interrupted(folder)
     reference = build(source / "reference.py", folder, "reference")
@@ -93,15 +96,17 @@ def _run_part(source: Path, folder: Path, codex_bin: str) -> dict:
     if problem:
         raise ReferenceMismatch(f"reference model for {source.name} is wrong: {problem}")
     write_json(folder / "reference.json", asdict(reference.measurements))
-    return convert(source / "drawing.png", folder, codex_bin)
+    result = convert(source / "drawing.png", folder, codex_bin)
+    try:
+        _check_unchanged(run, {**settings, **result["settings"]})
+    except InputError:
+        (folder / "result.json").rename(folder / "rejected-result.json")
+        raise
+    return result
 
 
-def _check_part(folder: Path) -> dict:
-    """Compare the part with its reference. The previous check, if any, is kept."""
-    current = folder / "check.json"
-    if current.exists():
-        number = 1 + len(list(folder.glob("check-*.json")))
-        current.rename(folder / f"check-{number}.json")
+def _check_part(folder: Path) -> Path:
+    """Compare the part with its reference. An earlier check is kept, under another name."""
     reference, generated = folder / "reference.step", folder / "generated.step"
     outcome = json.loads((folder / "result.json").read_text())["outcome"]
     if outcome == "ok":
@@ -111,8 +116,12 @@ def _check_part(folder: Path) -> dict:
         checked = check_pair(reference, reference, folder / "check.log")
         if checked["status"] == "checked":
             checked = {"status": "no_solid", "holes_missed": checked["holes_matched"]}
+    current = folder / "check.json"
+    if current.exists():
+        number = 1 + len(list(folder.glob("check-*.json")))
+        shutil.copyfile(current, folder / f"check-{number}.json")
     write_json(current, {**checked, "checker_commit": _git("rev-parse", "HEAD")})
-    return checked
+    return folder
 
 
 def rescore(run: Path) -> None:
@@ -122,15 +131,12 @@ def rescore(run: Path) -> None:
     parts = json.loads((run / "run.json").read_text())["parts"]
     folders = [run / "parts" / p["id"] for p in parts]
     folders = [f for f in folders if (f / "result.json").exists()]
-    with ThreadPoolExecutor(4) as pool:
-        for number, folder in enumerate(pool.map(_checked_folder, folders), 1):
-            print(f"[{number}/{len(folders)}] {folder.name}: checked again", flush=True)
-    write_report(run)
-
-
-def _checked_folder(folder: Path) -> Path:
-    _check_part(folder)
-    return folder
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            for number, folder in enumerate(pool.map(_check_part, folders), 1):
+                print(f"[{number}/{len(folders)}] {folder.name}: checked again", flush=True)
+    finally:
+        write_report(run)
 
 
 def run_parts(
@@ -160,16 +166,15 @@ def run_parts(
             if (folder / "result.json").exists():
                 print(f"{label}: already converted", flush=True)
             else:
-                # Codex can update itself between parts.
+                # Codex can update itself, and drawings can be edited, between parts.
                 _check_unchanged(run, _settings(parts, sources, codex_bin))
                 print(f"{label}: working", flush=True)
-                result = _run_part(sources / part.id, folder, codex_bin)
+                result = _run_part(sources / part.id, run, settings, codex_bin)
                 detail = f" ({result['detail']})" if result["detail"] else ""
                 outcome = f"{result['outcome']}{detail}, {result['seconds']:.0f} s"
                 print(f"{label}: {outcome}", flush=True)
             if kind == "eval" and not (folder / "check.json").exists():
                 _check_part(folder)
-        _check_unchanged(run, _settings(parts, sources, codex_bin))
     except (codex.RunPaused, KeyboardInterrupt):
         print(f"continue later with: vcm {kind} --resume {run}", flush=True)
         raise

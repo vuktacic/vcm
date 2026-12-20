@@ -145,7 +145,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
     totals = score.totals(run)
     print(score.summarise(totals))
     print(f"report: {run / 'report.html'}")
-    return 1 if totals["verdicts"]["not_checked"] else 0
+    return 1 if totals["unfinished"] else 0
 
 
 def cmd_demo(args: argparse.Namespace) -> int:

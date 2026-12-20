@@ -64,7 +64,8 @@ def totals(run: Path) -> dict:
     groups: dict[str, Counter] = {}
     hole_counts = Counter(matched=0, missed=0, extra=0)
     notes = Counter(parts=0, shape_correct=0)
-    valid = near_miss = 0
+    valid = near_miss = unfinished = 0
+    checkers = set()
     overlaps, size_errors, seconds, usage = [], [], 0.0, Counter()
     for part in parts:
         folder = run / "parts" / part["id"]
@@ -80,7 +81,10 @@ def totals(run: Path) -> dict:
             usage.update(result["usage"])
             if result["unresolved"]:
                 notes.update(parts=1, shape_correct=shape)
+        # Without a finished check, even a failed conversion's missed holes are unknown.
+        unfinished += check is None or check["status"] == "not_checked"
         if check:
+            checkers.add(check["checker_commit"])
             hole_counts.update({k: check.get(f"holes_{k}", 0) for k in hole_counts})
         overlap = 0.0
         if check and check["status"] == "checked":
@@ -88,9 +92,12 @@ def totals(run: Path) -> dict:
             near_miss += check["near_miss_shape_correct"]
             size_errors += check["size_error_mm"]
             requirements.update(r["name"] for r in check["requirements"] if r["passed"])
-        overlaps.append(overlap)
+        if overlap is not None:
+            overlaps.append(overlap)
     return {
         "parts": len(parts),
+        "unfinished": unfinished,
+        "checkers": sorted(checkers),
         "verdicts": dict(verdicts),
         "valid": valid,
         "shape_correct": verdicts["correct"] + verdicts["wrong_orientation"],
@@ -100,7 +107,7 @@ def totals(run: Path) -> dict:
         "groups": {name: dict(counts) for name, counts in groups.items()},
         "holes": dict(hole_counts),
         "with_notes": dict(notes),
-        "mean_overlap": sum(overlaps) / len(overlaps),
+        "mean_overlap": sum(overlaps) / len(overlaps) if overlaps else 0,
         "mean_size_error_mm": sum(size_errors) / len(size_errors) if size_errors else None,
         "seconds": seconds,
         "input_tokens": usage["input_tokens"],
@@ -123,6 +130,6 @@ def summarise(t: dict) -> str:
         f"shape and orientation correct: {rate(t['correct'], t['parts'])}",
         f"valid solids: {rate(t['valid'], t['parts'])}",
     ]
-    if waiting := t["verdicts"]["not_checked"] + t["verdicts"]["pending"]:
-        lines.append(f"{waiting} parts have no verdict, so this result is not final")
+    if t["unfinished"]:
+        lines.append(f"{t['unfinished']} parts are not fully checked, so this is not final")
     return "\n".join(lines)

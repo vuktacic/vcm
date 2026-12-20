@@ -5,6 +5,7 @@ from html import escape
 from pathlib import Path
 
 from vcm import score
+from vcm.check import overlap_text
 
 STYLE = """
 :root { color-scheme: light; --ink: #1d2327; --soft: #5c676f; --line: #d5dbdf; }
@@ -96,7 +97,7 @@ def _check(check: dict | None) -> str:
         problems.append("the shape is right, but it is turned compared with the drawing")
     items = "".join(f"<li>{escape(p)}</li>" for p in problems)
     return (f'<ul class="failed">{items}</ul>' if items else "") + (
-        f'<p class="soft">Overlap {check["iou"]:.4f}</p>'
+        f'<p class="soft">Overlap {overlap_text(check["iou"])}</p>'
     )
 
 
@@ -162,16 +163,19 @@ def _table(head: tuple[str, ...], rows: list[tuple]) -> str:
 
 def _eval_summary(t: dict) -> str:
     n, holes, notes = t["parts"], t["holes"], t["with_notes"]
-    verdicts = t["verdicts"]
     found, expected = holes["matched"], holes["matched"] + holes["missed"]
     made = holes["matched"] + holes["extra"]
-    unfinished = verdicts["not_checked"] + verdicts["pending"]
-    warning = (
-        f'<p class="failed"><strong>{unfinished} parts have no verdict, so this result is not '
-        "final.</strong></p>"
-        if unfinished
-        else ""
-    )
+    warning = ""
+    if t["unfinished"]:
+        warning += (
+            f'<p class="failed"><strong>{t["unfinished"]} parts are not fully checked, so this '
+            "result is not final.</strong></p>"
+        )
+    if len(t["checkers"]) > 1:
+        warning += (
+            '<p class="failed"><strong>Parts were checked by different versions of the checker. '
+            "Run <code>vcm eval --rescore</code> on this run.</strong></p>"
+        )
     error = t["mean_size_error_mm"]
     main = [
         ("Shape correct", score.rate(t["shape_correct"], n)),
@@ -207,7 +211,8 @@ result from this many parts.</p>
 {_table(("Result", "Parts"), main)}
 {_table(("Requirement", "Parts that pass"), requirements)}
 {_table(("Group", "Shape correct", "Orientation too"), groups)}
-{_table(("Also measured", ""), other)}"""
+{_table(("Also measured", ""), other)}
+<p class="soft">Checked by code {escape(", ".join(c[:7] for c in t["checkers"]) or "none")}.</p>"""
 
 
 SMOKE_NOTE = """<p><strong>"Valid" does not mean "correct".</strong> A valid part is one closed

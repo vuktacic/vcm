@@ -10,6 +10,7 @@ import pytest
 from conftest import BOX, reply
 
 from vcm import cli, codex, dataset
+from vcm import smoke as vcm_smoke
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake image data"
 OK = {"reply": reply()}
@@ -178,3 +179,21 @@ def test_changed_drawing_refuses_resume(smoke, only_run, fake_codex, tmp_path, c
     assert smoke(OK, resume=only_run()) == 2
     assert "drawings_sha256" in capsys.readouterr().err
     assert fake_codex.calls == []
+
+
+def test_codex_update_while_building_the_reference(
+    smoke, only_run, fake_codex, monkeypatch, capsys
+):
+    """The part was converted by a different version, so its result must not be used."""
+    real = vcm_smoke.build
+
+    def build_then_update(*args):
+        fake_codex.record.with_name("updated").write_text("codex-cli 9.9.9")
+        return real(*args)
+
+    monkeypatch.setattr(vcm_smoke, "build", build_then_update)
+    assert smoke(OK, count=1) == 2
+    assert "cli_version" in capsys.readouterr().err
+    part = only_run() / "parts/part-a"
+    assert not (part / "result.json").exists()
+    assert (part / "rejected-result.json").exists()

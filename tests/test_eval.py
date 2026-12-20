@@ -8,6 +8,7 @@ import pytest
 from conftest import BOX, reply
 
 from vcm import cli, dataset, score
+from vcm.report import write_report
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake image data"
 OK = {"reply": reply()}
@@ -166,6 +167,39 @@ def test_no_verdict_stays_in_the_total(evaluate, tmp_path, monkeypatch, capsys):
     assert (totals["parts"], totals["shape_correct"]) == (1, 0)
     assert totals["verdicts"]["not_checked"] == 1
     assert "not final" in capsys.readouterr().out
+
+
+def test_unknown_hole_count_is_not_final(evaluate, monkeypatch, capsys):
+    """A failed conversion's reference holes must count as missed, so they must be known."""
+    unknown = {"status": "not_checked", "detail": "crashed"}
+    monkeypatch.setattr("vcm.smoke.check_pair", lambda *_: unknown)
+    assert evaluate(BROKEN) == 1
+    assert "not final" in capsys.readouterr().out
+
+
+def test_interrupted_rescore_loses_nothing(evaluate, tmp_path, monkeypatch):
+    evaluate(with_hole(OK), with_hole(WRONG))
+    run = the_run(tmp_path)
+    before = score.totals(run)
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("vcm.smoke.check_pair", interrupted)
+    (run / "report.html").unlink()
+    assert evaluate(options=["--rescore", run]) == 130
+    assert score.totals(run) == before
+    assert (run / "report.html").exists()
+
+
+def test_report_warns_about_mixed_checkers(evaluate, tmp_path):
+    evaluate(with_hole(OK), with_hole(WRONG))
+    run = the_run(tmp_path)
+    assert "different versions of the checker" not in (run / "report.html").read_text()
+    path = run / "parts/part-a/check.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "checker_commit": "0" * 40}))
+    write_report(run)
+    assert "different versions of the checker" in (run / "report.html").read_text()
 
 
 def test_rescore_needs_a_run(evaluate, tmp_path):

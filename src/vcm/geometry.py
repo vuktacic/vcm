@@ -8,7 +8,9 @@ from collections import Counter
 from dataclasses import dataclass
 
 import cadquery as cq
+from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+from OCP.GeomLib import GeomLib_IsPlanarSurface
 from OCP.gp import gp_Pnt, gp_Vec
 from OCP.TopAbs import TopAbs_REVERSED
 
@@ -21,6 +23,8 @@ PROBE_MM = 0.05
 TOLERANCE_MM = 0.01
 NEAR_MISS_MM = 0.1
 TOLERANCE_ANGLE = math.radians(0.1)
+# Tolerances to try, in turn, when OpenCascade's results contradict each other.
+BOOLEAN_TOLERANCES = (None, 1e-4, 1e-3, 5e-3)
 OVERLAP_NOISE = 1e-3  # OpenCascade's volumes are off by up to about 0.01%
 AREA_NOISE = 1e-4
 
@@ -92,7 +96,10 @@ def _read(face: cq.Face) -> Surface:
     kind = face.geomType()
     centre = face.Center()
     if kind not in ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS"):
-        return Surface("other", centre, None, (), False)
+        # Lofts and some transforms store flat faces as splines.
+        if not GeomLib_IsPlanarSurface(BRep_Tool.Surface_s(face.wrapped), SAME_MM).IsPlanar():
+            return Surface("other", centre, None, (), False)
+        kind = "PLANE"
     adaptor = BRepAdaptor_Surface(face.wrapped)
     point, normal = _outward_sample(face, adaptor)
     if kind == "PLANE":
@@ -280,7 +287,7 @@ class Comparison:
     orientation_correct: bool
     mirrored: bool
     rotation: tuple  # images of X and Z that bring the generated part closest to the reference
-    iou: float
+    iou: float | None  # None when OpenCascade couldn't work it out
     requirements: list[Requirement]
     near_miss_shape_correct: bool
     holes_matched: int
@@ -310,27 +317,39 @@ def _size(solid: cq.Solid) -> list[float]:
     return [box.xlen, box.ylen, box.zlen]
 
 
-def _overlap(reference: cq.Solid, generated: cq.Solid) -> float:
-    common = reference.intersect(generated).Volume()
-    overlap = common / (reference.Volume() + generated.Volume() - common)
-    if not -OVERLAP_NOISE <= overlap <= 1 + OVERLAP_NOISE:
-        raise CheckFailed(f"impossible overlap of {overlap:.4f}")
-    return min(max(overlap, 0), 1)
+def _boolean(reference: cq.Solid, generated: cq.Solid) -> tuple[float, cq.Shape, cq.Shape]:
+    """The common volume, the missing material and the extra material.
+
+    OpenCascade can report no overlap, without an error, for solids a few micrometres
+    apart. Its answers are only accepted when the overlap, both cuts and the union agree.
+    """
+    a, b = reference.Volume(), generated.Volume()
+    noise = OVERLAP_NOISE * max(a, b)
+    for tolerance in BOOLEAN_TOLERANCES:
+        try:
+            common = reference.intersect(generated, tol=tolerance).Volume()
+            missing = reference.cut(generated, tol=tolerance)
+            extra = generated.cut(reference, tol=tolerance)
+            union = reference.fuse(generated, tol=tolerance).Volume()
+        except (ValueError, RuntimeError):  # RuntimeError includes OpenCascade's own errors
+            continue
+        errors = (
+            a - common - missing.Volume(),
+            b - common - extra.Volume(),
+            a + b - common - union,
+        )
+        if max(map(abs, errors)) <= noise:
+            return common, missing, extra
+    raise CheckFailed("the overlap, leftover material and union don't agree")
 
 
-def _leftovers(reference: cq.Solid, generated: cq.Solid) -> list[tuple[str, float, Vector]]:
-    """Each piece of missing or extra material, with its thickness and centre."""
-    pieces = []
-    for word, whole, other in (
-        ("missing", reference, generated),
-        ("extra", generated, reference),
-    ):
-        rest = whole.cut(other)
-        kept = whole.intersect(other).Volume()
-        if abs(whole.Volume() - kept - rest.Volume()) > OVERLAP_NOISE * whole.Volume():
-            raise CheckFailed(f"the {word} material doesn't add up")
-        pieces += [(word, 2 * s.Volume() / s.Area(), s.Center()) for s in rest.Solids()]
-    return pieces
+def _rough_overlap(reference: cq.Solid, generated: cq.Solid) -> float:
+    """Unverified, so only good for choosing which orientation to describe."""
+    try:
+        common = reference.intersect(generated).Volume()
+    except (ValueError, RuntimeError):
+        return 0
+    return common / (reference.Volume() + generated.Volume() - common)
 
 
 def _number(value: float) -> str:
@@ -442,82 +461,148 @@ def _check_surfaces(expected: list[Surface], found: list[Surface], mm: float) ->
     return Requirement("surfaces", not problems, problems)
 
 
-def _evaluate(reference: cq.Solid, generated: cq.Solid, tolerances: tuple[float, ...]):
-    """For each tolerance: the requirements and the numbers of matched, missed and extra holes."""
-    size_a, size_b = _size(reference), _size(generated)
-    holes_a, others_a = _split_holes(reference)
-    holes_b, others_b = _split_holes(generated)
-    pieces = _leftovers(reference, generated)
-    results = []
-    for mm in tolerances:
-        size_problems = [
-            f"{axis} is {_number(b)} mm, expected {_number(a)}"
-            for axis, a, b in zip("XYZ", size_a, size_b, strict=True)
-            if abs(a - b) > mm
-        ]
-        hole_requirements, counts = _check_holes(holes_a, holes_b, mm)
-        left_over = [
+@dataclass(frozen=True)
+class _Features:
+    solid: cq.Solid
+    size: list[float]
+    holes: list[Hole]
+    others: list[Surface]
+
+
+def _features(solid: cq.Solid) -> _Features:
+    return _Features(solid, _size(solid), *_split_holes(solid))
+
+
+def _check_features(a: _Features, b: _Features, mm: float):
+    """Every requirement that needs no booleans, and the matched, missed and extra holes."""
+    size_problems = [
+        f"{axis} is {_number(y)} mm, expected {_number(x)}"
+        for axis, x, y in zip("XYZ", a.size, b.size, strict=True)
+        if abs(x - y) > mm
+    ]
+    hole_requirements, counts = _check_holes(a.holes, b.holes, mm)
+    requirements = [
+        Requirement("size", not size_problems, size_problems),
+        *hole_requirements,
+        _check_surfaces(a.others, b.others, mm),
+    ]
+    return requirements, counts
+
+
+@dataclass(frozen=True)
+class _Evaluation:
+    requirements: list[Requirement]
+    near_miss: list[Requirement]
+    hole_counts: tuple[int, int, int]
+    iou: float | None
+
+
+def _evaluate(a: _Features, b: _Features) -> _Evaluation:
+    requirements, counts = _check_features(a, b, TOLERANCE_MM)
+    near_miss, _ = _check_features(a, b, NEAR_MISS_MM)
+    try:
+        common, missing, extra = _boolean(a.solid, b.solid)
+    except CheckFailed as error:
+        if _passes(requirements):
+            raise
+        # Already wrong, so the verdict doesn't depend on what couldn't be measured.
+        unknown = Requirement("nothing_left_over", False, [f"not measured: {error}"])
+        return _Evaluation([*requirements, unknown], [*near_miss, unknown], counts, None)
+
+    pieces = [
+        (word, 2 * piece.Volume() / piece.Area(), piece.Center())
+        for word, rest in (("missing", missing), ("extra", extra))
+        for piece in rest.Solids()
+    ]
+
+    def left_over(mm: float) -> Requirement:
+        problems = [
             f"{word} material {_number(thickness)} mm thick near {_place(centre)}"
             for word, thickness, centre in pieces
             if thickness > mm
         ]
-        requirements = [
-            Requirement("size", not size_problems, size_problems),
-            *hole_requirements,
-            _check_surfaces(others_a, others_b, mm),
-            Requirement("nothing_left_over", not left_over, left_over),
-        ]
-        results.append((requirements, counts))
-    return results
+        return Requirement("nothing_left_over", not problems, problems)
+
+    overlap = common / (a.solid.Volume() + b.solid.Volume() - common)
+    return _Evaluation(
+        [*requirements, left_over(TOLERANCE_MM)],
+        [*near_miss, left_over(NEAR_MISS_MM)],
+        counts,
+        min(max(overlap, 0), 1),
+    )
 
 
 def _passes(requirements: list[Requirement]) -> bool:
     return all(r.passed for r in requirements)
 
 
-def _best_orientation(reference: cq.Solid, generated: cq.Solid):
-    """The rotation that passes, else the one with the most overlap. Prefers as drawn."""
-    as_drawn = placed(generated)
-    evaluated = _evaluate(reference, as_drawn, (TOLERANCE_MM, NEAR_MISS_MM))
-    best = (ROTATIONS[0], as_drawn, evaluated)
-    best_overlap = _overlap(reference, as_drawn)
-    if _passes(evaluated[0][0]):
-        return *best, best_overlap
-    size = _size(reference)
+def _find_passing(a: _Features, solid: cq.Solid, rotations: list) -> tuple | None:
+    """The first rotation in which every requirement passes."""
+    failure = None
+    for rotation in rotations:
+        turned = placed(solid, rotation)
+        if any(abs(x - y) > TOLERANCE_MM for x, y in zip(a.size, _size(turned), strict=True)):
+            continue
+        b = _features(turned)
+        if not _passes(_check_features(a, b, TOLERANCE_MM)[0]):
+            continue
+        try:
+            evaluation = _evaluate(a, b)
+        except CheckFailed as error:
+            failure = error
+            continue
+        if _passes(evaluation.requirements):
+            return rotation, b, evaluation
+    if failure:
+        raise failure
+    return None
+
+
+def _most_alike(a: _Features, generated: cq.Solid, as_drawn: tuple) -> tuple:
+    """The orientation to describe for a wrong part: as drawn unless another overlaps more."""
+    if as_drawn[2].iou is None:
+        return as_drawn  # nothing to compare the others with
+    overlap = as_drawn[2].iou
+    best = None
     for rotation in ROTATIONS[1:]:
         turned = placed(generated, rotation)
-        overlap = _overlap(reference, turned)
-        fits = all(abs(a - b) <= TOLERANCE_MM for a, b in zip(size, _size(turned), strict=True))
-        if fits and overlap > 1 - 0.05:
-            evaluated = _evaluate(reference, turned, (TOLERANCE_MM, NEAR_MISS_MM))
-            if _passes(evaluated[0][0]):
-                return rotation, turned, evaluated, overlap
-        if overlap > best_overlap + OVERLAP_NOISE:
-            best, best_overlap = (rotation, turned, None), overlap
-    rotation, turned, evaluated = best
-    evaluated = evaluated or _evaluate(reference, turned, (TOLERANCE_MM, NEAR_MISS_MM))
-    return rotation, turned, evaluated, best_overlap
+        rough = _rough_overlap(a.solid, turned)
+        if rough > overlap + OVERLAP_NOISE:
+            best, overlap = (rotation, turned), rough
+    if best:
+        b = _features(best[1])
+        evaluation = _evaluate(a, b)
+        if (evaluation.iou or 0) > as_drawn[2].iou:
+            return best[0], b, evaluation
+    return as_drawn
+
+
+def _is_mirrored(a: _Features, generated: cq.Solid) -> bool:
+    """Only a diagnosis, so a kernel error means "can't tell" and not "no verdict"."""
+    try:
+        return _find_passing(a, mirrored(generated), ROTATIONS) is not None
+    except (CheckFailed, ValueError, RuntimeError):
+        return False
 
 
 def compare(reference: cq.Solid, generated: cq.Solid) -> Comparison:
     """Check every requirement of generated against reference. Never scales either part."""
-    reference = placed(reference)
-    rotation, turned, evaluated, overlap = _best_orientation(reference, generated)
-    (requirements, counts), (near_miss, _) = evaluated
-    correct = _passes(requirements)
-    is_mirrored = not correct and _passes(
-        _best_orientation(reference, mirrored(generated))[2][0][0]
-    )
+    a, b = _features(placed(reference)), _features(placed(generated))
+    chosen = ROTATIONS[0], b, _evaluate(a, b)
+    if not _passes(chosen[2].requirements):
+        chosen = _find_passing(a, generated, ROTATIONS[1:]) or _most_alike(a, generated, chosen)
+    rotation, b, evaluation = chosen
+    correct = _passes(evaluation.requirements)
     return Comparison(
         shape_correct=correct,
         orientation_correct=correct and rotation == ROTATIONS[0],
-        mirrored=is_mirrored,
+        mirrored=not correct and _is_mirrored(a, generated),
         rotation=rotation,
-        iou=overlap,
-        requirements=requirements,
-        near_miss_shape_correct=_passes(near_miss),
-        holes_matched=counts[0],
-        holes_missed=counts[1],
-        holes_extra=counts[2],
-        size_error_mm=[abs(a - b) for a, b in zip(_size(reference), _size(turned), strict=True)],
+        iou=evaluation.iou,
+        requirements=evaluation.requirements,
+        near_miss_shape_correct=_passes(evaluation.near_miss),
+        holes_matched=evaluation.hole_counts[0],
+        holes_missed=evaluation.hole_counts[1],
+        holes_extra=evaluation.hole_counts[2],
+        size_error_mm=[abs(x - y) for x, y in zip(a.size, b.size, strict=True)],
     )
