@@ -8,7 +8,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from vcm import benchmark, codex, dataset, ollama, score, sft_data, sft_ollama
+from vcm import benchmark, codex, dataset, ollama, openai_compat, score, sft_data, sft_ollama
 from vcm.benchmark import BENCHMARKS
 from vcm.build import build, reference_problem
 from vcm.check import best_file, check_pair, describe
@@ -16,6 +16,7 @@ from vcm.convert import InputError, convert
 from vcm.demo import make_server
 from vcm.model import Model, RunPaused
 from vcm.ollama import Ollama
+from vcm.openai_compat import OpenAICompat
 from vcm.report import summarise
 from vcm.sandbox import SandboxUnavailable
 from vcm.smoke import ReferenceMismatch, rescore, run_parts
@@ -26,6 +27,7 @@ PARTS = Path("data/parts")
 MANIFEST = Path("configs/smoke_parts.json")
 RUNS = Path("runs/smoke")
 EVAL_RUNS = Path("runs/eval")
+SFT_VAL_RUNS = Path("runs/sft/val_evals")
 REFERENCES = Path("runs/references")
 
 
@@ -146,9 +148,11 @@ def _model(args: argparse.Namespace) -> Model:
     if args.model == "codex":
         return codex.Codex()
     service, _, name = args.model.partition(":")
-    if service != "ollama" or not name:
-        raise InputError(f"unknown model {args.model}; use codex or ollama:NAME")
-    return Ollama(name, args.ollama_url, args.think)
+    if service == "ollama" and name:
+        return Ollama(name, args.ollama_url, args.think)
+    if service == "openai" and name:
+        return OpenAICompat(name, args.api_url, args.think)
+    raise InputError(f"unknown model {args.model}; use codex, ollama:NAME, or openai:NAME")
 
 
 def cmd_validate_checker(args: argparse.Namespace) -> int:
@@ -225,6 +229,48 @@ def cmd_sft_import_ollama(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ensure_extracted(parts: list[dataset.Part]) -> None:
+    missing = [p for p in parts if not (PARTS / p.id / "meta.json").exists()]
+    if not missing:
+        return
+    shards = sft_data.train_shards(DATASET, {p.family for p in missing})
+    dataset.extract(missing, shards, PARTS)
+
+
+def cmd_sft_eval_val(args: argparse.Namespace) -> int:
+    if args.rebuild and not args.rescore:
+        raise InputError("--rebuild needs --rescore RUN")
+    if args.rescore:
+        run = args.rescore
+        rescore(run, PARTS if args.rebuild else None)
+    else:
+        parts = sft_data.ensure_val_manifest(DATASET, args.manifest)
+        if args.per_family is not None:
+            if args.per_family <= 0:
+                raise InputError("--per-family must be positive")
+            counts: dict[str, int] = {}
+            trimmed: list[dataset.Part] = []
+            for p in parts:
+                if counts.get(p.family, 0) < args.per_family:
+                    trimmed.append(p)
+                    counts[p.family] = counts.get(p.family, 0) + 1
+            parts = trimmed
+        _ensure_extracted(parts)
+        run = run_parts(
+            parts,
+            PARTS,
+            SFT_VAL_RUNS,
+            args.resume,
+            _model(args),
+            kind="eval",
+            benchmark="sft_val",
+        )
+    totals = score.totals(run)
+    print(score.summarise(totals))
+    print(f"report: {run / 'report.html'}")
+    return 1 if totals["unfinished"] else 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     try:
         server = make_server(RUNS.parent / "demo", args.port)
@@ -262,9 +308,12 @@ def main(argv: list[str] | None = None) -> int:
     smoke.set_defaults(run=cmd_smoke)
     evaluate = commands.add_parser("eval", help="convert and check a benchmark's held-out parts")
     evaluate.add_argument("benchmark", nargs="?", choices=BENCHMARKS)
-    evaluate.add_argument("--model", default="codex", help="codex, or ollama:NAME for a local one")
+    evaluate.add_argument("--model", default="codex", help="codex, ollama:NAME, or openai:NAME")
     evaluate.add_argument("--ollama-url", default=ollama.URL, metavar="URL")
-    evaluate.add_argument("--think", action="store_true", help="let an Ollama model think first")
+    evaluate.add_argument("--api-url", default=openai_compat.URL, metavar="URL")
+    evaluate.add_argument(
+        "--think", action="store_true", help="let an Ollama/OpenAI-compat model think first"
+    )
     which = evaluate.add_mutually_exclusive_group()
     which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
     which.add_argument(
@@ -307,6 +356,30 @@ def main(argv: list[str] | None = None) -> int:
         help="allow importing without a vision mmproj*.gguf file (text-only tests)",
     )
     sft_imp.set_defaults(run=cmd_sft_import_ollama)
+
+    sft_val = sft_cmds.add_parser(
+        "eval-val",
+        help="convert and check the train-derived validation split (never touches benchmarks)",
+    )
+    sft_val.add_argument("--manifest", type=Path, default=sft_data.VAL_MANIFEST)
+    sft_val.add_argument(
+        "--per-family", type=int, help="limit to the first N validation parts per family"
+    )
+    sft_val.add_argument(
+        "--model", default="ollama:qwen3.5:2b", help="codex, ollama:NAME, or openai:NAME"
+    )
+    sft_val.add_argument("--ollama-url", default=ollama.URL, metavar="URL")
+    sft_val.add_argument("--api-url", default=openai_compat.URL, metavar="URL")
+    sft_val.add_argument("--think", action="store_true")
+    val_which = sft_val.add_mutually_exclusive_group()
+    val_which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
+    val_which.add_argument(
+        "--rescore", type=Path, metavar="RUN", help="recheck without model calls"
+    )
+    sft_val.add_argument(
+        "--rebuild", action="store_true", help="with --rescore, rerun scripts first"
+    )
+    sft_val.set_defaults(run=cmd_sft_eval_val)
 
     demo = commands.add_parser("demo", help="open a one-page demo in the browser")
     demo.add_argument("--port", type=int, default=8000)
