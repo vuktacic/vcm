@@ -147,3 +147,38 @@ def test_dry_run_validates_bundle_without_torch(tmp_path):
     )
     with pytest.raises(ValueError, match="lora_r"):
         mod.load_config(bad_cfg)
+
+
+def test_lazy_vision_dataset_decodes_and_resizes_on_demand(tmp_path):
+    import io
+
+    from PIL import Image
+
+    mod = _load_train_module()
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 100), color=(255, 255, 255)).save(buf, format="PNG")
+    png = buf.getvalue()
+
+    assistant_json = sft_data.format_assistant_json("import cadquery as cq\nresult = None\n")
+    rows = [
+        {
+            "id": f"plate-{i}-d0",
+            "system": "sys",
+            "prompt": "usr",
+            "thinking": "",
+            "assistant": assistant_json,
+            "image_bytes": png,
+        }
+        for i in range(4)
+    ]
+    pq_path = tmp_path / "train.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), pq_path)
+
+    ds = mod.LazyVisionDataset(pq_path, max_image_pixels=5000, limit=3)
+    assert len(ds) == 3
+    item = ds[0]
+    img = item["messages"][1]["content"][0]["image"]
+    assert img.size[0] * img.size[1] <= 5100
+    assert img.size[0] > img.size[1]
+    assert len(ds[:2]) == 2
+    assert ds[-1]["messages"][2]["content"][0]["text"] == assistant_json

@@ -17,6 +17,7 @@ import resource
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -255,20 +256,68 @@ def dry_run(
     return report
 
 
-def _load_vision_examples(parquet_path: Path, max_image_pixels: int | None) -> list[dict]:
-    import pyarrow.parquet as pq
-    from PIL import Image
+class LazyVisionDataset(Sequence):
+    """Sequence of multimodal conversations that decodes PIL images on the fly.
 
-    table = pq.read_table(
-        parquet_path,
-        columns=["id", "system", "prompt", "thinking", "assistant", "image_bytes"],
-    )
-    examples: list[dict] = []
-    for row in table.to_pylist():
-        img = Image.open(io.BytesIO(row["image_bytes"])).convert("RGB")
-        img = resize_for_budget(img, max_image_pixels)
-        examples.append(row_to_conversation(row, img))
-    return examples
+    Keeps only compressed PNG/JPEG bytes in a PyArrow table (~90 MB for 1,000 drawings
+    instead of ~3.8 GB of uncompressed RGB buffers), preventing CPU RAM OOMs on 7.4 GB hosts.
+    """
+
+    def __init__(
+        self,
+        parquet_path: Path,
+        max_image_pixels: int | None,
+        *,
+        limit: int | None = None,
+    ) -> None:
+        import pyarrow.parquet as pq
+
+        table = pq.read_table(
+            parquet_path,
+            columns=["id", "system", "prompt", "thinking", "assistant", "image_bytes"],
+        )
+        if limit is not None:
+            table = table.slice(0, min(limit, table.num_rows))
+        self._table = table
+        self._max_image_pixels = max_image_pixels
+        self._cols = {name: table.column(name) for name in table.column_names}
+
+    def __len__(self) -> int:
+        return self._table.num_rows
+
+    def _decode_one(self, idx: int) -> dict:
+        from PIL import Image
+
+        if idx < 0:
+            idx += len(self)
+        if idx < 0 or idx >= len(self):
+            raise IndexError(idx)
+        row = {
+            "id": self._cols["id"][idx].as_py(),
+            "system": self._cols["system"][idx].as_py(),
+            "prompt": self._cols["prompt"][idx].as_py(),
+            "thinking": self._cols["thinking"][idx].as_py(),
+            "assistant": self._cols["assistant"][idx].as_py(),
+        }
+        raw = self._cols["image_bytes"][idx].as_py()
+        with Image.open(io.BytesIO(raw)) as opened:
+            img = opened.convert("RGB")
+        img = resize_for_budget(img, self._max_image_pixels)
+        return row_to_conversation(row, img)
+
+    def __getitem__(self, index: int | slice) -> Any:
+        if isinstance(index, slice):
+            return [self._decode_one(i) for i in range(*index.indices(len(self)))]
+        return self._decode_one(index)
+
+
+def _load_vision_examples(
+    parquet_path: Path,
+    max_image_pixels: int | None,
+    *,
+    limit: int | None = None,
+) -> LazyVisionDataset:
+    return LazyVisionDataset(parquet_path, max_image_pixels, limit=limit)
 
 
 def _build_collator(model: Any, tokenizer: Any, *, enable_thinking: bool) -> Any:
@@ -336,9 +385,11 @@ def run_training(
     )
 
     train_data = _load_vision_examples(dataset_dir / "train.parquet", cfg.max_image_pixels)
-    val_data = _load_vision_examples(dataset_dir / "val.parquet", cfg.max_image_pixels)
-    if smoke:
-        val_data = val_data[: min(8, len(val_data))]
+    val_data = _load_vision_examples(
+        dataset_dir / "val.parquet",
+        cfg.max_image_pixels,
+        limit=8 if smoke else None,
+    )
 
     FastVisionModel.for_training(model)
     max_steps = (
