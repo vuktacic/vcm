@@ -68,6 +68,96 @@ def test_estimate_gpu_costs():
     assert costs["local_rtx4050"]["estimated_usd"] == 0.0
     assert costs["gcp_l4"]["estimated_hours"] == 1.0
     assert costs["gcp_l4"]["estimated_usd"] == 0.8
+    assert costs["colab_l4"]["estimated_cu"] == 4.0
+
+    proj = mod.estimate_scale_projections(steady_sec_per_step=10.0, eff_batch=16)
+    assert proj["starter_1k_3ep"]["steps"] == 189
+    assert proj["starter_1k_3ep"]["colab_l4_cu"] > 0
+
+
+def test_summarize_step_records_and_render_smoke_report():
+    mod = _load_train_module()
+    records = [
+        {"step": 1, "step_sec": 30.0, "loss": 2.4, "grad_norm": 1.8},
+        {"step": 2, "step_sec": 6.0, "loss": 1.9, "grad_norm": 1.2},
+        {"step": 3, "step_sec": 6.2, "loss": 1.5, "grad_norm": 0.9},
+        {"step": 4, "step_sec": 5.8, "loss": 1.2, "grad_norm": 0.7},
+    ]
+    summary = mod.summarize_step_records(records)
+    assert summary["warmup_step1_sec"] == 30.0
+    assert summary["steady_sec_per_step"] == 6.0
+    assert summary["loss_start"] == 2.4
+    assert summary["loss_end"] == 1.2
+    assert summary["nan_or_inf_steps"] == 0
+
+    fake_record = {
+        "mode": "smoke",
+        "enable_thinking": False,
+        "config": {
+            "name": "qwen35_2b_cloud_bf16",
+            "model_name": "unsloth/Qwen3.5-2B",
+            "load_in_4bit": False,
+            "lora_r": 16,
+            "finetune_vision_layers": True,
+        },
+        "dataset_info": {"preset": "smoke", "counts": {"train_rows": 60, "val_rows": 54}},
+        "telemetry": {
+            "gpu": "NVIDIA L4",
+            "gpu_total_mib": 23034.0,
+            "preflight": {
+                "torch": "2.6",
+                "transformers": "4.57",
+                "trl": "0.15",
+                "unsloth": "2026.12",
+                "post_load_vram_mib": 5200.0,
+                "params": {
+                    "total": 2_000_000_000,
+                    "trainable": 20_000_000,
+                    "trainable_pct": 1.0,
+                    "vision_trainable": 4_000_000,
+                    "language_trainable": 16_000_000,
+                },
+            },
+            "collator_mask_check": {
+                "samples_checked": 5,
+                "total_tokens_median": 3200,
+                "total_tokens_max": 3800,
+                "supervised_tokens_median": 420,
+                "supervised_tokens_max": 700,
+                "last_masked_preview": "'<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n'",
+                "first_supervised_preview": '\'{"script": "import math\'',
+            },
+            "step_summary": summary,
+            "peak_vram_allocated_mib": 11000.0,
+            "peak_vram_reserved_mib": 12500.0,
+            "peak_cpu_rss_mib": 4100.0,
+            "final_train_loss": 1.6,
+            "pre_val_loss": 2.3,
+            "post_val_loss": 1.3,
+            "smoke_decode": {
+                "before": {
+                    "output_chars": 120,
+                    "valid_json": False,
+                    "valid_python_syntax": False,
+                    "assigns_result": False,
+                    "parse_error": "Expecting value",
+                },
+                "after": {
+                    "output_chars": 450,
+                    "valid_json": True,
+                    "valid_python_syntax": True,
+                    "assigns_result": True,
+                    "parse_error": "",
+                },
+            },
+            "scale_projections": mod.estimate_scale_projections(6.0, 16),
+        },
+    }
+    md = mod.render_smoke_report(fake_record)
+    assert "NVIDIA L4" in md
+    assert "vision/proj: 4,000,000" in md
+    assert "2.3 → 1.3" in md
+    assert "`starter_1k_3ep`" in md
 
 
 def test_dry_run_validates_bundle_without_torch(tmp_path):

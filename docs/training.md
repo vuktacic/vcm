@@ -76,6 +76,25 @@ Hardware configs under `training/configs/`:
 - `qwen35_2b_cloud_bf16.json` — 16-bit bf16 LoRA (`unsloth/Qwen3.5-2B`) at full native resolution.
 - `qwen35_4b_cloud_bf16.json` — 16-bit bf16 LoRA (`unsloth/Qwen3.5-4B`) for scale-up.
 
+### Running on Google Colab (recommended for MVP 3)
+
+1. Copy your prepared bundles from `runs/sft/datasets/` (e.g. `smoke` 12 MB, `starter` 96 MB,
+   `starter-mix` 96 MB, `starter-think` 96 MB, `medium` 455 MB) into Google Drive at
+   `MyDrive/vcm-sft/datasets/`.
+2. Open `training/colab_sft.ipynb` directly in Colab:
+   `https://colab.research.google.com/github/vuktacic/vcm/blob/mvp-3/training/colab_sft.ipynb`
+3. Select **Runtime → Change runtime type → L4 GPU** (24 GB, native bf16, ~3–4.8 CU/hr).
+4. Start with `BUNDLE = "smoke"`, `CONFIG = "qwen35_2b_cloud_bf16.json"`, `MODE = "smoke"` (~3 min,
+   <0.5 CU). The run streams `step_metrics.jsonl` directly to Drive and generates `smoke_report.md`
+   + `diagnostics.png` covering:
+   - Exact vision vs. language trainable parameter counts
+   - Supervised token boundary preview (confirming `{"script":` is the first supervised token)
+   - Warmup vs. steady-state `sec/step`, VRAM headroom, and CPU RSS
+   - Pre- vs. post-smoke validation loss and sample decode checks (`before` vs. `after`)
+   - Projected Colab L4 / A100 compute units and GCP USD for `starter`, `medium`, and `full`
+5. Keep `AUTO_DISCONNECT = True` so Colab automatically unassigns the GPU runtime after saving to
+   Drive and never burns idle compute units.
+
 ## 3. Export to GGUF and evaluate
 
 ```sh

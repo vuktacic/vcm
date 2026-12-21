@@ -26,13 +26,25 @@ from typing import Any
 from vcm import model as vcm_model
 from vcm import sft_data
 
-# Reference cloud hourly prices (USD/hr, approximate) for smoke-test cost projection.
+# Reference cloud hourly prices (USD/hr, approximate) and Colab Compute Unit burn rates.
 GPU_HOURLY_USD = {
     "local_rtx4050": 0.0,
     "gcp_t4": 0.35,
+    "gcp_l4_spot": 0.30,
     "gcp_l4": 0.80,
-    "gcp_a100_40gb": 1.80,
+    "gcp_a100_spot": 2.15,
+    "gcp_a100_40gb": 3.67,
 }
+COLAB_CU_PER_HOUR = {
+    "colab_t4": 1.7,
+    "colab_l4": 4.0,
+    "colab_a100": 12.5,
+}
+SCALE_SCENARIOS = (
+    ("starter_1k_3ep", 1000, 3.0),
+    ("medium_5k_2ep", 5000, 2.0),
+    ("full_18k_1ep", 18000, 1.0),
+)
 
 # Approximate vision patch area (28x28 px per Qwen3.5 visual token) + text char/token estimate.
 APPROX_PX_PER_VISION_TOKEN = 28 * 28
@@ -150,12 +162,175 @@ def estimate_row_tokens(row: dict, max_image_pixels: int | None) -> int:
 
 
 def estimate_gpu_costs(sec_per_step: float, total_steps: int) -> dict[str, dict[str, float]]:
-    """Project wall time and cloud GPU cost for a full run from smoke-test step timing."""
+    """Project wall time, Colab CU, and cloud GPU cost for a run from step timing."""
     hours = (sec_per_step * total_steps) / 3600.0
-    return {
+    out = {
         gpu: {"estimated_hours": round(hours, 3), "estimated_usd": round(hours * rate, 2)}
         for gpu, rate in GPU_HOURLY_USD.items()
     }
+    for tier, cu_hr in COLAB_CU_PER_HOUR.items():
+        out[tier] = {"estimated_hours": round(hours, 3), "estimated_cu": round(hours * cu_hr, 2)}
+    return out
+
+
+def estimate_scale_projections(steady_sec_per_step: float, eff_batch: int) -> dict[str, dict]:
+    """Project time, Colab L4/A100 CU, and GCP USD across starter/medium/full dataset scales."""
+    projections: dict[str, dict] = {}
+    for label, rows, epochs in SCALE_SCENARIOS:
+        steps = max(1, math.ceil(math.ceil(rows / max(1, eff_batch)) * epochs))
+        hours = (steady_sec_per_step * steps) / 3600.0
+        projections[label] = {
+            "rows": rows,
+            "epochs": epochs,
+            "steps": steps,
+            "estimated_hours": round(hours, 3),
+            "colab_l4_cu": round(hours * COLAB_CU_PER_HOUR["colab_l4"], 2),
+            "colab_a100_cu": round(hours * COLAB_CU_PER_HOUR["colab_a100"], 2),
+            "gcp_l4_usd": round(hours * GPU_HOURLY_USD["gcp_l4"], 2),
+        }
+    return projections
+
+
+def summarize_step_records(records: list[dict]) -> dict:
+    """Separate step-1 JIT warmup from steady-state step timing and check loss/grad health."""
+    if not records:
+        return {
+            "steps_logged": 0,
+            "warmup_step1_sec": None,
+            "steady_sec_per_step": None,
+            "min_step_sec": None,
+            "max_step_sec": None,
+            "loss_start": None,
+            "loss_end": None,
+            "loss_min": None,
+            "max_grad_norm": None,
+            "nan_or_inf_steps": 0,
+        }
+    step_secs = [float(r["step_sec"]) for r in records if r.get("step_sec") is not None]
+    steady_pool = sorted(step_secs[1:] if len(step_secs) > 1 else step_secs)
+    steady = steady_pool[len(steady_pool) // 2] if steady_pool else None
+
+    losses = [float(r["loss"]) for r in records if r.get("loss") is not None]
+    finite_losses = [x for x in losses if math.isfinite(x)]
+    grads = [
+        float(r["grad_norm"])
+        for r in records
+        if r.get("grad_norm") is not None and math.isfinite(float(r["grad_norm"]))
+    ]
+    bad_steps = sum(
+        1
+        for r in records
+        if (r.get("loss") is not None and not math.isfinite(float(r["loss"])))
+        or (r.get("grad_norm") is not None and not math.isfinite(float(r["grad_norm"])))
+    )
+    return {
+        "steps_logged": len(records),
+        "warmup_step1_sec": round(step_secs[0], 3) if step_secs else None,
+        "steady_sec_per_step": round(steady, 3) if steady is not None else None,
+        "min_step_sec": round(min(step_secs), 3) if step_secs else None,
+        "max_step_sec": round(max(step_secs), 3) if step_secs else None,
+        "loss_start": round(finite_losses[0], 5) if finite_losses else None,
+        "loss_end": round(finite_losses[-1], 5) if finite_losses else None,
+        "loss_min": round(min(finite_losses), 5) if finite_losses else None,
+        "max_grad_norm": round(max(grads), 4) if grads else None,
+        "nan_or_inf_steps": bad_steps,
+    }
+
+
+def render_smoke_report(record: dict) -> str:
+    """Render a scannable Markdown diagnostic report for a smoke or full training run."""
+    t = record["telemetry"]
+    cfg = record["config"]
+    pf = t.get("preflight", {})
+    mc = t.get("collator_mask_check", {})
+    st = t.get("step_summary", {})
+    vram_pct = (
+        round(100.0 * t["peak_vram_reserved_mib"] / t["gpu_total_mib"], 1)
+        if t.get("gpu_total_mib")
+        else 0.0
+    )
+    lines = [
+        f"# VCM Training Report ({record['mode']} — `{cfg['name']}`)",
+        "",
+        "## Hardware & Model",
+        f"- **GPU:** {t['gpu']} ({t['gpu_total_mib']} MiB total)",
+        f"- **Model:** `{cfg['model_name']}` (4-bit: `{cfg['load_in_4bit']}`, "
+        f"thinking: `{record['enable_thinking']}`, LoRA r={cfg['lora_r']}, "
+        f"vision LoRA: `{cfg['finetune_vision_layers']}`)",
+        f"- **Dataset:** `{record['dataset_info']['preset']}` "
+        f"({record['dataset_info']['counts']['train_rows']} train / "
+        f"{record['dataset_info']['counts']['val_rows']} val)",
+        f"- **Versions:** torch={pf.get('torch')}, transformers={pf.get('transformers')}, "
+        f"trl={pf.get('trl')}, unsloth={pf.get('unsloth')}",
+    ]
+    if params := pf.get("params"):
+        lines.append(
+            f"- **Trainable params:** {params['trainable']:,} / {params['total']:,} "
+            f"({params['trainable_pct']:.2f}%) — vision/proj: {params['vision_trainable']:,}, "
+            f"language: {params['language_trainable']:,}"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Masking & Token Audit",
+            f"- **Samples checked:** {mc.get('samples_checked', 1)} — "
+            f"total med/max: {mc.get('total_tokens_median')} / {mc.get('total_tokens_max')}, "
+            f"supervised med/max: {mc.get('supervised_tokens_median')} / "
+            f"{mc.get('supervised_tokens_max')}",
+            f"- **Last masked text:** `{mc.get('last_masked_preview', '')}`",
+            f"- **First supervised text:** `{mc.get('first_supervised_preview', '')}`",
+            "",
+            "## Memory & Speed",
+            f"- **Post-load VRAM:** {pf.get('post_load_vram_mib')} MiB",
+            f"- **Peak VRAM reserved:** {t['peak_vram_reserved_mib']} MiB "
+            f"({vram_pct}% of {t['gpu_total_mib']} MiB); allocated: "
+            f"{t['peak_vram_allocated_mib']} MiB",
+            f"- **Peak CPU RAM (RSS):** {t['peak_cpu_rss_mib']} MiB",
+            f"- **Step timing:** step 1 warmup = {st.get('warmup_step1_sec')}s, "
+            f"steady median = {st.get('steady_sec_per_step')}s/step "
+            f"(min {st.get('min_step_sec')}s / max {st.get('max_step_sec')}s)",
+            "",
+            "## Loss & Stability",
+            f"- **Train loss:** {st.get('loss_start')} → {st.get('loss_end')} "
+            f"(min {st.get('loss_min')}, avg {t['final_train_loss']})",
+            f"- **Val loss (smoke subset):** {t.get('pre_val_loss')} → {t.get('post_val_loss')}",
+            f"- **Max grad norm:** {st.get('max_grad_norm')} | "
+            f"**NaN/Inf steps:** {st.get('nan_or_inf_steps')}",
+        ]
+    )
+
+    if dec := t.get("smoke_decode"):
+        lines.extend(["", "## Sample Decode Check (val[0])"])
+        for phase in ("before", "after"):
+            item = dec.get(phase)
+            if item:
+                lines.append(
+                    f"- **{phase.title()}:** chars={item['output_chars']}, "
+                    f"valid_json=`{item['valid_json']}`, "
+                    f"valid_python=`{item['valid_python_syntax']}`, "
+                    f"assigns_result=`{item['assigns_result']}`"
+                    + (f" ({item['parse_error']})" if item.get("parse_error") else "")
+                )
+
+    if proj := t.get("scale_projections"):
+        lines.extend(
+            [
+                "",
+                "## Projected Compute Budgets (from steady-state step time on this GPU)",
+                "",
+                "| Scenario | Steps | Est. Hours | Colab L4 CU | Colab A100 CU | GCP L4 USD |",
+                "|---|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for name, p in proj.items():
+            lines.append(
+                f"| `{name}` | {p['steps']} | {p['estimated_hours']:.2f} h | "
+                f"{p['colab_l4_cu']:.1f} CU | {p['colab_a100_cu']:.1f} CU | "
+                f"${p['gcp_l4_usd']:.2f} |"
+            )
+
+    return "\n".join(lines) + "\n"
 
 
 def _git(*args: str) -> str:
@@ -392,20 +567,91 @@ def _build_collator(
     return UnslothVisionDataCollator(model, tokenizer, **kwargs)
 
 
-def _verify_collator_masking(collator: Any, sample: dict) -> dict:
+def _count_trainable_params(model: Any) -> dict:
+    total = trainable = vision_trainable = language_trainable = 0
+    for name, param in model.named_parameters():
+        n = param.numel()
+        total += n
+        if param.requires_grad:
+            trainable += n
+            low = name.lower()
+            if any(k in low for k in ("visual", "vision", "merger", "projector")):
+                vision_trainable += n
+            else:
+                language_trainable += n
+    pct = (100.0 * trainable / total) if total else 0.0
+    return {
+        "total": total,
+        "trainable": trainable,
+        "trainable_pct": round(pct, 3),
+        "vision_trainable": vision_trainable,
+        "language_trainable": language_trainable,
+    }
+
+
+def _pkg_version(name: str) -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "not-installed"
+
+
+def _verify_collator_masking(collator: Any, tokenizer: Any, samples: list[dict]) -> dict:
     """Fail fast before step 0 if response-only masking masks everything or nothing."""
-    batch = collator([sample])
-    labels = batch["labels"]
-    total = int(labels.numel())
-    masked = int((labels == -100).sum().item())
-    supervised = total - masked
-    if supervised <= 0:
-        raise RuntimeError(
-            "response-only masking left 0 supervised tokens — check response_part vs chat template"
-        )
-    if masked <= 0:
-        raise RuntimeError("response-only masking masked 0 prompt tokens — check instruction_part")
-    return {"total_tokens": total, "masked_tokens": masked, "supervised_tokens": supervised}
+    text_tok = getattr(tokenizer, "tokenizer", tokenizer)
+    totals: list[int] = []
+    maskeds: list[int] = []
+    supervised_list: list[int] = []
+    last_masked_preview = ""
+    first_supervised_preview = ""
+
+    for idx, sample in enumerate(samples):
+        batch = collator([sample])
+        labels = batch["labels"][0]
+        input_ids = batch["input_ids"][0]
+        total = int(labels.numel())
+        masked = int((labels == -100).sum().item())
+        supervised = total - masked
+        if supervised <= 0:
+            raise RuntimeError(
+                "response-only masking left 0 supervised tokens — check response_part vs template"
+            )
+        if masked <= 0:
+            raise RuntimeError(
+                "response-only masking masked 0 prompt tokens — check instruction_part"
+            )
+        totals.append(total)
+        maskeds.append(masked)
+        supervised_list.append(supervised)
+        if idx == 0:
+            sup_positions = (labels != -100).nonzero(as_tuple=False).flatten().tolist()
+            first_pos = sup_positions[0]
+            pre_ids = input_ids[max(0, first_pos - 24) : first_pos].tolist()
+            sup_ids = input_ids[first_pos : first_pos + 32].tolist()
+            last_masked_preview = repr(text_tok.decode(pre_ids, skip_special_tokens=False)[-80:])
+            first_supervised_preview = repr(
+                text_tok.decode(sup_ids, skip_special_tokens=False)[:100]
+            )
+
+    totals.sort()
+    maskeds.sort()
+    supervised_list.sort()
+    mid = len(totals) // 2
+    return {
+        "samples_checked": len(totals),
+        "total_tokens": totals[0],
+        "masked_tokens": maskeds[0],
+        "supervised_tokens": supervised_list[0],
+        "total_tokens_median": totals[mid],
+        "total_tokens_max": totals[-1],
+        "masked_tokens_median": maskeds[mid],
+        "supervised_tokens_median": supervised_list[mid],
+        "supervised_tokens_max": supervised_list[-1],
+        "last_masked_preview": last_masked_preview,
+        "first_supervised_preview": first_supervised_preview,
+    }
 
 
 def _run_smoke_decode(
@@ -415,8 +661,9 @@ def _run_smoke_decode(
     *,
     enable_thinking: bool,
     out_dir: Path,
+    filename: str = "smoke_sample.txt",
 ) -> dict:
-    """Run one post-smoke inference decode on a validation drawing to verify end-to-end output."""
+    """Run one inference decode on a validation drawing to verify end-to-end output."""
     import torch
     from unsloth import FastVisionModel
 
@@ -439,12 +686,60 @@ def _run_smoke_decode(
         )
     prompt_len = inputs["input_ids"].shape[1]
     decoded = tokenizer.decode(generated[0][prompt_len:], skip_special_tokens=True)
-    (out_dir / "smoke_sample.txt").write_text(decoded)
+    (out_dir / filename).write_text(decoded)
     return {
         "output_chars": len(decoded),
-        "sample_file": "smoke_sample.txt",
+        "sample_file": filename,
         **inspect_smoke_output(decoded),
     }
+
+
+def _make_telemetry_callback(step_log_path: Path, step_records: list[dict]) -> Any:
+    """Build a HuggingFace TrainerCallback that streams per-step VRAM, timing, and loss to JSONL."""
+    import torch
+    from transformers import TrainerCallback
+
+    class TelemetryCallback(TrainerCallback):
+        def __init__(self) -> None:
+            self._run_t0 = time.monotonic()
+            self._step_t0 = time.monotonic()
+            self._latest_logs: dict[str, Any] = {}
+
+        def on_step_begin(self, args, state, control, **kwargs):
+            self._step_t0 = time.monotonic()
+
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            if logs:
+                self._latest_logs = dict(logs)
+
+        def on_step_end(self, args, state, control, **kwargs):
+            now = time.monotonic()
+            rec = {
+                "step": int(state.global_step),
+                "wall_sec": round(now - self._run_t0, 2),
+                "step_sec": round(now - self._step_t0, 3),
+                "loss": self._latest_logs.get("loss"),
+                "grad_norm": self._latest_logs.get("grad_norm"),
+                "learning_rate": self._latest_logs.get("learning_rate"),
+                "vram_alloc_mib": round(torch.cuda.memory_allocated() / (1024 * 1024), 1),
+                "vram_reserved_mib": round(torch.cuda.memory_reserved() / (1024 * 1024), 1),
+                "vram_peak_mib": round(torch.cuda.max_memory_reserved() / (1024 * 1024), 1),
+                "cpu_rss_mib": round(
+                    resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1
+                ),
+            }
+            step_records.append(rec)
+            with step_log_path.open("a") as f:
+                f.write(json.dumps(rec) + "\n")
+            print(
+                f"[step {rec['step']:>3}] {rec['step_sec']:.2f}s | "
+                f"loss={rec['loss']} | grad={rec['grad_norm']} | "
+                f"VRAM={rec['vram_reserved_mib']:.0f}/{rec['vram_peak_mib']:.0f} MiB | "
+                f"RSS={rec['cpu_rss_mib']:.0f} MiB",
+                flush=True,
+            )
+
+    return TelemetryCallback()
 
 
 def run_training(
@@ -493,12 +788,35 @@ def run_training(
         use_rslora=False,
     )
 
+    post_load_vram_mib = round(torch.cuda.memory_reserved() / (1024 * 1024), 1)
+    preflight = {
+        "torch": _pkg_version("torch"),
+        "transformers": _pkg_version("transformers"),
+        "trl": _pkg_version("trl"),
+        "peft": _pkg_version("peft"),
+        "unsloth": _pkg_version("unsloth"),
+        "bf16_supported": bool(torch.cuda.is_bf16_supported()),
+        "post_load_vram_mib": post_load_vram_mib,
+        "params": _count_trainable_params(model),
+    }
+
     train_data = _load_vision_examples(dataset_dir / "train.parquet", cfg.max_image_pixels)
     val_data = _load_vision_examples(
         dataset_dir / "val.parquet",
         cfg.max_image_pixels,
         limit=8 if smoke else None,
     )
+
+    smoke_decode: dict[str, Any] | None = {} if smoke else None
+    if smoke and len(val_data) > 0:
+        smoke_decode["before"] = _run_smoke_decode(
+            model,
+            tokenizer,
+            val_data[0],
+            enable_thinking=enable_thinking,
+            out_dir=out_dir,
+            filename="smoke_sample_before.txt",
+        )
 
     FastVisionModel.for_training(model)
     max_steps = (
@@ -511,6 +829,7 @@ def run_training(
     sft_args = SFTConfig(
         output_dir=str(out_dir / "checkpoints"),
         per_device_train_batch_size=cfg.per_device_train_batch_size,
+        per_device_eval_batch_size=1,
         gradient_accumulation_steps=cfg.gradient_accumulation_steps,
         num_train_epochs=cfg.num_train_epochs,
         max_steps=max_steps,
@@ -540,36 +859,57 @@ def run_training(
         enable_thinking=enable_thinking,
         max_seq_length=cfg.max_seq_length,
     )
-    mask_check = _verify_collator_masking(collator, train_data[0])
+    audit_samples = [train_data[i] for i in range(min(5 if smoke else 1, len(train_data)))]
+    mask_check = _verify_collator_masking(collator, tokenizer, audit_samples)
+
+    step_records: list[dict] = []
+    step_log_path = out_dir / "step_metrics.jsonl"
+    if step_log_path.exists():
+        step_log_path.unlink()
+
     trainer = SFTTrainer(
         model=model,
         tokenizer=tokenizer,
         data_collator=collator,
         train_dataset=train_data,
-        eval_dataset=val_data if not smoke else None,
+        eval_dataset=val_data,
         args=sft_args,
+        callbacks=[_make_telemetry_callback(step_log_path, step_records)],
     )
+
+    pre_val_loss = None
+    if smoke and len(val_data) > 0:
+        pre_val = trainer.evaluate()
+        pre_val_loss = round(float(pre_val["eval_loss"]), 5)
 
     train_start = time.monotonic()
     stats = trainer.train()
     train_seconds = time.monotonic() - train_start
 
+    post_val_loss = None
+    if smoke and len(val_data) > 0:
+        post_val = trainer.evaluate()
+        post_val_loss = round(float(post_val["eval_loss"]), 5)
+
     adapter_dir = out_dir / "adapter"
     model.save_pretrained(str(adapter_dir))
     tokenizer.save_pretrained(str(adapter_dir))
 
-    smoke_decode = None
-    if smoke and len(val_data) > 0:
-        smoke_decode = _run_smoke_decode(
+    if smoke and smoke_decode is not None and len(val_data) > 0:
+        smoke_decode["after"] = _run_smoke_decode(
             model,
             tokenizer,
             val_data[0],
             enable_thinking=enable_thinking,
             out_dir=out_dir,
+            filename="smoke_sample_after.txt",
         )
 
     steps_done = max(1, int(stats.global_step))
     sec_per_step = train_seconds / steps_done
+    step_summary = summarize_step_records(step_records)
+    steady_sec = step_summary["steady_sec_per_step"] or sec_per_step
+    eff_batch = cfg.per_device_train_batch_size * cfg.gradient_accumulation_steps
     full_steps = _effective_steps(len(train_data), cfg)
     peak_vram_alloc_mib = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 1)
     peak_vram_reserved_mib = round(torch.cuda.max_memory_reserved() / (1024 * 1024), 1)
@@ -579,18 +919,24 @@ def run_training(
         "mode": "smoke" if smoke else "full",
         "gpu": gpu_name,
         "gpu_total_mib": gpu_total_mib,
+        "preflight": preflight,
         "peak_vram_allocated_mib": peak_vram_alloc_mib,
         "peak_vram_reserved_mib": peak_vram_reserved_mib,
         "peak_cpu_rss_mib": peak_rss_mib,
         "collator_mask_check": mask_check,
+        "step_summary": step_summary,
         "total_seconds": round(time.monotonic() - t0, 2),
         "train_seconds": round(train_seconds, 2),
         "steps_completed": steps_done,
         "sec_per_step": round(sec_per_step, 3),
+        "steady_sec_per_step": round(steady_sec, 3),
         "samples_per_second": round(float(stats.metrics.get("train_samples_per_second", 0.0)), 3),
         "final_train_loss": round(float(stats.training_loss), 5),
+        "pre_val_loss": pre_val_loss,
+        "post_val_loss": post_val_loss,
         "projected_full_run_steps": full_steps,
-        "projected_full_run_costs": estimate_gpu_costs(sec_per_step, full_steps),
+        "projected_full_run_costs": estimate_gpu_costs(steady_sec, full_steps),
+        "scale_projections": estimate_scale_projections(steady_sec, eff_batch),
         "smoke_decode": smoke_decode,
     }
     (out_dir / "telemetry.json").write_text(json.dumps(telemetry, indent=2) + "\n")
@@ -608,6 +954,9 @@ def run_training(
         "git_dirty": bool(_git("status", "--porcelain")),
     }
     (out_dir / "train_run.json").write_text(json.dumps(record, indent=2) + "\n")
+    report_md = render_smoke_report(record)
+    (out_dir / "smoke_report.md").write_text(report_md)
+    print("\n" + report_md, flush=True)
     return record
 
 
