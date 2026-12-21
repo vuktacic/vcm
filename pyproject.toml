@@ -10,6 +10,16 @@ dependencies = [
     "pyarrow",
 ]
 
+[project.optional-dependencies]
+# Installed only in a dedicated training venv or cloud GPU environment, never in the sandbox venv.
+train = [
+    "datasets>=3.0",
+    "peft>=0.14",
+    "pillow>=10.0",
+    "trl>=0.15",
+    "unsloth",
+]
+
 [project.scripts]
 vcm = "vcm.cli:main"
 
