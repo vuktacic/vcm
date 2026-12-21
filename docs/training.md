@@ -78,21 +78,27 @@ Hardware configs under `training/configs/`:
 
 ### Running on Google Colab (recommended for MVP 3)
 
-1. Copy your prepared bundles from `runs/sft/datasets/` (e.g. `smoke` 12 MB, `starter` 96 MB,
-   `starter-mix` 96 MB, `starter-think` 96 MB, `medium` 455 MB) into Google Drive at
-   `MyDrive/vcm-sft/datasets/`.
-2. Open `training/colab_sft.ipynb` directly in Colab:
-   `https://colab.research.google.com/github/vuktacic/vcm/blob/mvp-3/training/colab_sft.ipynb`
-3. Select **Runtime → Change runtime type → L4 GPU** (24 GB, native bf16, ~3–4.8 CU/hr).
-4. Start with `BUNDLE = "smoke"`, `CONFIG = "qwen35_2b_cloud_bf16.json"`, `MODE = "smoke"` (~3 min,
-   <0.5 CU). The run streams `step_metrics.jsonl` directly to Drive and generates `smoke_report.md`
-   + `diagnostics.png` covering:
+1. If the repo is private, create a self-contained git bundle (zero tokens needed in Colab):
+   ```sh
+   git bundle create runs/sft/vcm-mvp3.bundle mvp-3
+   ```
+2. Upload to Google Drive under `MyDrive/vcm-sft/`:
+   - `vcm-mvp3.bundle` (~200 KB)
+   - `training/colab_sft.ipynb`
+   - `datasets/smoke` (12 MB) — and optionally `starter`, `starter-mix`, `starter-think`, `medium`
+3. Open `MyDrive/vcm-sft/colab_sft.ipynb` with Google Colaboratory (or, if public,
+   `https://colab.research.google.com/github/vuktacic/vcm/blob/mvp-3/training/colab_sft.ipynb`).
+4. Select **Runtime → Change runtime type → L4 GPU** (24 GB, native bf16, ~3–4.8 CU/hr).
+5. Start with `BUNDLE = "smoke"`, `CONFIG = "qwen35_2b_cloud_bf16.json"`, `MODE = "smoke"` (~3 min,
+   <0.5 CU). Cell 3 automatically clones `vcm-mvp3.bundle` from Drive when present. The run streams
+   `step_metrics.jsonl` directly to Drive and generates `smoke_report.md` + `diagnostics.png`
+   covering:
    - Exact vision vs. language trainable parameter counts
-   - Supervised token boundary preview (confirming `{"script":` is the first supervised token)
+   - Supervised token boundary verification (asserting `{"script":` start & complete un-truncated script)
    - Warmup vs. steady-state `sec/step`, VRAM headroom, and CPU RSS
    - Pre- vs. post-smoke validation loss and sample decode checks (`before` vs. `after`)
    - Projected Colab L4 / A100 compute units and GCP USD for `starter`, `medium`, and `full`
-5. Keep `AUTO_DISCONNECT = True` so Colab automatically unassigns the GPU runtime after saving to
+6. Keep `AUTO_DISCONNECT = True` so Colab automatically unassigns the GPU runtime after saving to
    Drive and never burns idle compute units.
 
 ## 3. Export to GGUF and evaluate
