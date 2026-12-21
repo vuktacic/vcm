@@ -261,7 +261,8 @@ def render_smoke_report(record: dict) -> str:
         f"({record['dataset_info']['counts']['train_rows']} train / "
         f"{record['dataset_info']['counts']['val_rows']} val)",
         f"- **Versions:** torch={pf.get('torch')}, transformers={pf.get('transformers')}, "
-        f"trl={pf.get('trl')}, unsloth={pf.get('unsloth')}",
+        f"trl={pf.get('trl')}, unsloth={pf.get('unsloth')}, "
+        f"fla={pf.get('flash_linear_attention')}, causal_conv1d={pf.get('causal_conv1d')}",
     ]
     if params := pf.get("params"):
         lines.append(
@@ -811,14 +812,14 @@ def _make_telemetry_callback(step_log_path: Path, step_records: list[dict]) -> A
         def __init__(self) -> None:
             self._run_t0 = time.monotonic()
             self._step_t0 = time.monotonic()
-            self._latest_logs: dict[str, Any] = {}
+
+        def _flush_jsonl(self) -> None:
+            with step_log_path.open("w") as f:
+                for item in step_records:
+                    f.write(json.dumps(item) + "\n")
 
         def on_step_begin(self, args, state, control, **kwargs):
             self._step_t0 = time.monotonic()
-
-        def on_log(self, args, state, control, logs=None, **kwargs):
-            if logs:
-                self._latest_logs = dict(logs)
 
         def on_step_end(self, args, state, control, **kwargs):
             now = time.monotonic()
@@ -826,9 +827,9 @@ def _make_telemetry_callback(step_log_path: Path, step_records: list[dict]) -> A
                 "step": int(state.global_step),
                 "wall_sec": round(now - self._run_t0, 2),
                 "step_sec": round(now - self._step_t0, 3),
-                "loss": self._latest_logs.get("loss"),
-                "grad_norm": self._latest_logs.get("grad_norm"),
-                "learning_rate": self._latest_logs.get("learning_rate"),
+                "loss": None,
+                "grad_norm": None,
+                "learning_rate": None,
                 "vram_alloc_mib": round(torch.cuda.memory_allocated() / (1024 * 1024), 1),
                 "vram_reserved_mib": round(torch.cuda.memory_reserved() / (1024 * 1024), 1),
                 "vram_peak_mib": round(torch.cuda.max_memory_reserved() / (1024 * 1024), 1),
@@ -837,15 +838,24 @@ def _make_telemetry_callback(step_log_path: Path, step_records: list[dict]) -> A
                 ),
             }
             step_records.append(rec)
-            with step_log_path.open("a") as f:
-                f.write(json.dumps(rec) + "\n")
-            print(
-                f"[step {rec['step']:>3}] {rec['step_sec']:.2f}s | "
-                f"loss={rec['loss']} | grad={rec['grad_norm']} | "
-                f"VRAM={rec['vram_reserved_mib']:.0f}/{rec['vram_peak_mib']:.0f} MiB | "
-                f"RSS={rec['cpu_rss_mib']:.0f} MiB",
-                flush=True,
-            )
+            self._flush_jsonl()
+
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            if not logs or "loss" not in logs:
+                return
+            if step_records and step_records[-1]["step"] == int(state.global_step):
+                rec = step_records[-1]
+                rec["loss"] = logs.get("loss")
+                rec["grad_norm"] = logs.get("grad_norm")
+                rec["learning_rate"] = logs.get("learning_rate")
+                self._flush_jsonl()
+                print(
+                    f"[step {rec['step']:>3}] {rec['step_sec']:.2f}s | "
+                    f"loss={rec['loss']} | grad={rec['grad_norm']} | "
+                    f"VRAM={rec['vram_reserved_mib']:.0f}/{rec['vram_peak_mib']:.0f} MiB | "
+                    f"RSS={rec['cpu_rss_mib']:.0f} MiB",
+                    flush=True,
+                )
 
     return TelemetryCallback()
 
@@ -917,6 +927,8 @@ def run_training(
         "trl": _pkg_version("trl"),
         "peft": _pkg_version("peft"),
         "unsloth": _pkg_version("unsloth"),
+        "flash_linear_attention": _pkg_version("flash-linear-attention"),
+        "causal_conv1d": _pkg_version("causal-conv1d"),
         "bf16_supported": bool(torch.cuda.is_bf16_supported()),
         "post_load_vram_mib": post_load_vram_mib,
         "params": _count_trainable_params(model),
