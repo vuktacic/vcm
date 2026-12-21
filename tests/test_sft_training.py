@@ -68,7 +68,7 @@ def test_estimate_gpu_costs():
     assert costs["local_rtx4050"]["estimated_usd"] == 0.0
     assert costs["gcp_l4"]["estimated_hours"] == 1.0
     assert costs["gcp_l4"]["estimated_usd"] == 0.8
-    assert costs["colab_l4"]["estimated_cu"] == 4.0
+    assert costs["colab_l4"]["estimated_cu"] == 2.73
 
     proj = mod.estimate_scale_projections(steady_sec_per_step=10.0, eff_batch=16)
     assert proj["starter_1k_3ep"]["steps"] == 189
@@ -464,3 +464,38 @@ def test_response_only_vision_collator_masks_system_and_user_prompts():
     unmasked = [i for i in labels if i != -100]
     assert tok.decode(unmasked) == '{"script": "x", "unresolved": []}<|im_end|>\n'
     assert all(x == -100 for x in labels[: full.index('{"script"')])
+
+
+def test_build_collator_passes_resize_max_through_kwargs_wrapper():
+    mod = _load_train_module()
+    seen = {}
+
+    class BaseZooCollator:
+        def __init__(
+            self, model, processor, max_seq_length=None, resize="min", chat_template_kwargs=None
+        ):
+            seen["max_seq_length"] = max_seq_length
+            seen["resize"] = resize
+            seen["chat_template_kwargs"] = chat_template_kwargs
+            self.image_size = None if resize == "max" else 512
+
+    class WrappedTrainerCollator(BaseZooCollator):
+        # Mirrors unsloth.trainer.UnslothVisionDataCollator's (*args, padding_free=False, **kwargs).
+        def __init__(self, *args, padding_free=False, **kwargs):
+            super().__init__(*args, **kwargs)
+
+    class Tok:
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [ord(c) for c in text]
+
+    wrapped = mod._build_collator(
+        model="M",
+        tokenizer=Tok(),
+        enable_thinking=False,
+        max_seq_length=8192,
+        collator_cls=WrappedTrainerCollator,
+    )
+    assert seen["resize"] == "max"
+    assert seen["max_seq_length"] == 8192
+    assert seen["chat_template_kwargs"] == {"enable_thinking": False}
+    assert wrapped._base.image_size is None

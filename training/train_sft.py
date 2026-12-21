@@ -37,7 +37,7 @@ GPU_HOURLY_USD = {
 }
 COLAB_CU_PER_HOUR = {
     "colab_t4": 1.7,
-    "colab_l4": 4.0,
+    "colab_l4": 2.73,
     "colab_a100": 12.5,
 }
 SCALE_SCENARIOS = (
@@ -46,8 +46,8 @@ SCALE_SCENARIOS = (
     ("full_18k_1ep", 18000, 1.0),
 )
 
-# Approximate vision patch area (28x28 px per Qwen3.5 visual token) + text char/token estimate.
-APPROX_PX_PER_VISION_TOKEN = 28 * 28
+# Qwen3.5 uses patch_size=16, spatial_merge_size=2 -> 32x32 px per visual token.
+APPROX_PX_PER_VISION_TOKEN = 32 * 32
 APPROX_CHARS_PER_TOKEN = 3.5
 
 
@@ -277,8 +277,11 @@ def render_smoke_report(record: dict) -> str:
             "## Masking & Token Audit",
             f"- **Samples checked:** {mc.get('samples_checked', 1)} — "
             f"total med/max: {mc.get('total_tokens_median')} / {mc.get('total_tokens_max')}, "
+            f"vision med/max: {mc.get('vision_tokens_median')} / {mc.get('vision_tokens_max')}, "
             f"supervised med/max: {mc.get('supervised_tokens_median')} / "
             f"{mc.get('supervised_tokens_max')}",
+            f"- **Vision grid sample [T,H,W]:** `{mc.get('vision_grid_sample')}` "
+            f"(Unsloth `image_size`: `{mc.get('collator_image_size')}`)",
             f"- **Last masked text:** `{mc.get('last_masked_preview', '')}`",
             f"- **First supervised text:** `{mc.get('first_supervised_preview', '')}`",
             "",
@@ -583,27 +586,52 @@ class ResponseOnlyVisionCollator:
         return batch
 
 
+def _init_accepts_param(cls: type, name: str) -> bool:
+    """Check whether cls.__init__ (walking MRO past *args/**kwargs wrappers) accepts `name`."""
+    for base in cls.__mro__:
+        if base is object:
+            continue
+        init = base.__dict__.get("__init__")
+        if init is None:
+            continue
+        params = inspect.signature(init).parameters
+        if name in params:
+            return True
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            continue
+        return False
+    return False
+
+
 def _build_collator(
     model: Any,
     tokenizer: Any,
     *,
     enable_thinking: bool,
     max_seq_length: int,
+    collator_cls: type | None = None,
 ) -> Any:
-    from unsloth.trainer import UnslothVisionDataCollator
+    if collator_cls is None:
+        from unsloth.trainer import UnslothVisionDataCollator
 
-    sig = inspect.signature(UnslothVisionDataCollator.__init__)
+        collator_cls = UnslothVisionDataCollator
+
     kwargs: dict[str, Any] = {}
-    if "max_seq_length" in sig.parameters:
+    if _init_accepts_param(collator_cls, "max_seq_length"):
         kwargs["max_seq_length"] = max_seq_length
     # LazyVisionDataset already resizes via max_image_pixels; keep Unsloth from shrinking to 512px.
-    if "resize" in sig.parameters:
+    if _init_accepts_param(collator_cls, "resize"):
         kwargs["resize"] = "max"
-    if "chat_template_kwargs" in sig.parameters:
+    if _init_accepts_param(collator_cls, "chat_template_kwargs"):
         kwargs["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
-    elif "enable_thinking" in sig.parameters:
+    elif _init_accepts_param(collator_cls, "enable_thinking"):
         kwargs["enable_thinking"] = enable_thinking
-    base = UnslothVisionDataCollator(model, tokenizer, **kwargs)
+    base = collator_cls(model, tokenizer, **kwargs)
+    if getattr(base, "image_size", None) is not None:
+        raise RuntimeError(
+            f"UnslothVisionDataCollator kept image_size={base.image_size!r} despite resize='max'; "
+            "refusing to silently downscale engineering drawings"
+        )
     return ResponseOnlyVisionCollator(
         base, tokenizer, response_part_for_mode(enable_thinking=enable_thinking)
     )
@@ -677,6 +705,8 @@ def _verify_collator_masking(
     totals: list[int] = []
     maskeds: list[int] = []
     supervised_list: list[int] = []
+    vision_list: list[int] = []
+    vision_grid_sample: list[int] | None = None
     last_masked_preview = ""
     first_supervised_preview = ""
 
@@ -684,6 +714,13 @@ def _verify_collator_masking(
         batch = collator([sample])
         labels = batch["labels"][0]
         input_ids = batch["input_ids"][0]
+        if "image_grid_thw" in batch and batch["image_grid_thw"] is not None:
+            grid = batch["image_grid_thw"][0].tolist()
+            # Qwen3.5 spatial_merge_size=2 -> 4 patches per visual token.
+            vision_tokens = int(grid[0] * (grid[1] // 2) * (grid[2] // 2))
+            vision_list.append(vision_tokens)
+            if idx == 0:
+                vision_grid_sample = [int(x) for x in grid]
         total = int(labels.numel())
         masked = int((labels == -100).sum().item())
         supervised = total - masked
@@ -746,10 +783,16 @@ def _verify_collator_masking(
     totals.sort()
     maskeds.sort()
     supervised_list.sort()
+    vision_list.sort()
     mid = len(totals) // 2
+    base_collator = getattr(collator, "_base", collator)
     return {
         "samples_checked": len(totals),
         "exact_target_verified": True,
+        "collator_image_size": getattr(base_collator, "image_size", None),
+        "vision_grid_sample": vision_grid_sample,
+        "vision_tokens_median": vision_list[len(vision_list) // 2] if vision_list else None,
+        "vision_tokens_max": vision_list[-1] if vision_list else None,
         "total_tokens": totals[0],
         "masked_tokens": maskeds[0],
         "supervised_tokens": supervised_list[0],
@@ -787,10 +830,14 @@ def _run_smoke_decode(
     )
     inputs = tokenizer(image, text, add_special_tokens=False, return_tensors="pt").to(model.device)
     with torch.no_grad():
+        # Match Qwen3.5's recommended non-greedy sampling so it doesn't enter greedy repeat loops.
         generated = model.generate(
             **inputs,
-            max_new_tokens=512,
-            do_sample=False,
+            max_new_tokens=1024,
+            do_sample=True,
+            temperature=1.0,
+            top_p=0.95,
+            top_k=20,
             use_cache=True,
         )
     prompt_len = inputs["input_ids"].shape[1]
@@ -872,6 +919,42 @@ def _sft_config_max_len_kwarg(config_cls: Any, max_seq_length: int) -> dict[str,
     params = inspect.signature(config_cls.__init__).parameters
     key = "max_length" if "max_length" in params else "max_seq_length"
     return {key: max_seq_length}
+
+
+def check_collator_cpu(
+    cfg: TrainConfig,
+    dataset_dir: Path,
+    *,
+    num_samples: int = 5,
+    check_prompt: bool = True,
+) -> dict:
+    """Verify real UnslothVisionDataCollator + Qwen3.5 processor on CPU (no weights, no GPU)."""
+    from types import SimpleNamespace
+
+    from transformers import AutoConfig, AutoProcessor
+
+    info = sft_data.verify_bundle(dataset_dir, check_prompt=check_prompt)
+    enable_thinking = info["thinking_mode"] != "none"
+    model_cfg = AutoConfig.from_pretrained(cfg.model_name)
+    processor = AutoProcessor.from_pretrained(cfg.model_name)
+    stub_model = SimpleNamespace(config=model_cfg, max_seq_length=cfg.max_seq_length)
+    collator = _build_collator(
+        stub_model,
+        processor,
+        enable_thinking=enable_thinking,
+        max_seq_length=cfg.max_seq_length,
+    )
+    train_data = _load_vision_examples(
+        dataset_dir / "train.parquet", cfg.max_image_pixels, limit=num_samples
+    )
+    samples = [train_data[i] for i in range(len(train_data))]
+    return _verify_collator_masking(
+        collator,
+        processor,
+        samples,
+        enable_thinking=enable_thinking,
+        max_seq_length=cfg.max_seq_length,
+    )
 
 
 def run_training(
@@ -1107,6 +1190,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="Output folder for logs & adapter")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="CPU validation only; never trains")
+    mode.add_argument(
+        "--check-collator",
+        action="store_true",
+        help="Verify real processor + UnslothVisionDataCollator masking & image grid on CPU",
+    )
     mode.add_argument("--smoke", action="store_true", help="Short GPU benchmark run")
     parser.add_argument("--max-steps", type=int, help="Override max training steps")
     parser.add_argument(
@@ -1124,6 +1212,10 @@ def main(argv: list[str] | None = None) -> int:
             f"(max {report['estimated_tokens']['max']}, "
             f"over {cfg.max_seq_length}: {report['over_max_seq_length_count']})"
         )
+        return 0
+    if args.check_collator:
+        audit = check_collator_cpu(cfg, args.dataset, check_prompt=not args.skip_prompt_check)
+        print(json.dumps(audit, indent=2))
         return 0
     record = run_training(
         cfg,
