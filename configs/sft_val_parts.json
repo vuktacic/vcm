@@ -1,0 +1,330 @@
+{
+  "dataset": "dattasid/draftforge-cad-engineering-drawings",
+  "revision": "3bd33b9146f7e784f68197bdb2c3c10d20596e04",
+  "parts": [
+    {
+      "id": "conrod-2800383-d0",
+      "part_id": "conrod-2800383",
+      "family": "conrod",
+      "bucket": "conrod"
+    },
+    {
+      "id": "conrod-2800455-d0",
+      "part_id": "conrod-2800455",
+      "family": "conrod",
+      "bucket": "conrod"
+    },
+    {
+      "id": "conrod-2800683-d0",
+      "part_id": "conrod-2800683",
+      "family": "conrod",
+      "bucket": "conrod"
+    },
+    {
+      "id": "disc-300041-d0",
+      "part_id": "disc-300041",
+      "family": "disc",
+      "bucket": "disc_starter"
+    },
+    {
+      "id": "disc-300057-d0",
+      "part_id": "disc-300057",
+      "family": "disc",
+      "bucket": "disc_starter"
+    },
+    {
+      "id": "disc-300084-d0",
+      "part_id": "disc-300084",
+      "family": "disc",
+      "bucket": "disc_starter"
+    },
+    {
+      "id": "flangehousing-2000055-d0",
+      "part_id": "flangehousing-2000055",
+      "family": "flangehousing",
+      "bucket": "flangehousing"
+    },
+    {
+      "id": "flangehousing-2000389-d0",
+      "part_id": "flangehousing-2000389",
+      "family": "flangehousing",
+      "bucket": "flangehousing"
+    },
+    {
+      "id": "flangehousing-2000652-d0",
+      "part_id": "flangehousing-2000652",
+      "family": "flangehousing",
+      "bucket": "flangehousing"
+    },
+    {
+      "id": "graphlink-2900179-d0",
+      "part_id": "graphlink-2900179",
+      "family": "graphlink",
+      "bucket": "graphlink_easy"
+    },
+    {
+      "id": "graphlink-3000495-d0",
+      "part_id": "graphlink-3000495",
+      "family": "graphlink",
+      "bucket": "graphlink_default"
+    },
+    {
+      "id": "graphlink-3100226-d0",
+      "part_id": "graphlink-3100226",
+      "family": "graphlink",
+      "bucket": "graphlink_hard"
+    },
+    {
+      "id": "hexnut-1200546-d0",
+      "part_id": "hexnut-1200546",
+      "family": "hexnut",
+      "bucket": "hexnut"
+    },
+    {
+      "id": "hexnut-1200584-d0",
+      "part_id": "hexnut-1200584",
+      "family": "hexnut",
+      "bucket": "hexnut"
+    },
+    {
+      "id": "hexnut-1300241-d0",
+      "part_id": "hexnut-1300241",
+      "family": "hexnut",
+      "bucket": "hexnut_flange"
+    },
+    {
+      "id": "key-1800021-d0",
+      "part_id": "key-1800021",
+      "family": "key",
+      "bucket": "key"
+    },
+    {
+      "id": "key-1800751-d0",
+      "part_id": "key-1800751",
+      "family": "key",
+      "bucket": "key"
+    },
+    {
+      "id": "key-1800773-d0",
+      "part_id": "key-1800773",
+      "family": "key",
+      "bucket": "key"
+    },
+    {
+      "id": "knob-3300321-d0",
+      "part_id": "knob-3300321",
+      "family": "knob",
+      "bucket": "knob"
+    },
+    {
+      "id": "knob-3300523-d0",
+      "part_id": "knob-3300523",
+      "family": "knob",
+      "bucket": "knob"
+    },
+    {
+      "id": "knob-3300583-d0",
+      "part_id": "knob-3300583",
+      "family": "knob",
+      "bucket": "knob"
+    },
+    {
+      "id": "lever-2200408-d0",
+      "part_id": "lever-2200408",
+      "family": "lever",
+      "bucket": "lever_crank"
+    },
+    {
+      "id": "lever-2300076-d0",
+      "part_id": "lever-2300076",
+      "family": "lever",
+      "bucket": "lever_hand"
+    },
+    {
+      "id": "lever-2400101-d0",
+      "part_id": "lever-2400101",
+      "family": "lever",
+      "bucket": "lever_star"
+    },
+    {
+      "id": "linearblock-2100148-d0",
+      "part_id": "linearblock-2100148",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100398-d0",
+      "part_id": "linearblock-2100398",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "linearblock-2100709-d0",
+      "part_id": "linearblock-2100709",
+      "family": "linearblock",
+      "bucket": "linearblock"
+    },
+    {
+      "id": "link-2500121-d0",
+      "part_id": "link-2500121",
+      "family": "link",
+      "bucket": "link_plate"
+    },
+    {
+      "id": "link-2600082-d0",
+      "part_id": "link-2600082",
+      "family": "link",
+      "bucket": "link_link"
+    },
+    {
+      "id": "link-2700150-d0",
+      "part_id": "link-2700150",
+      "family": "link",
+      "bucket": "link_bar"
+    },
+    {
+      "id": "locknut-1400122-d0",
+      "part_id": "locknut-1400122",
+      "family": "locknut",
+      "bucket": "locknut"
+    },
+    {
+      "id": "locknut-1400129-d0",
+      "part_id": "locknut-1400129",
+      "family": "locknut",
+      "bucket": "locknut"
+    },
+    {
+      "id": "locknut-1400286-d0",
+      "part_id": "locknut-1400286",
+      "family": "locknut",
+      "bucket": "locknut"
+    },
+    {
+      "id": "masterrod-3200114-d0",
+      "part_id": "masterrod-3200114",
+      "family": "masterrod",
+      "bucket": "masterrod"
+    },
+    {
+      "id": "masterrod-3200345-d0",
+      "part_id": "masterrod-3200345",
+      "family": "masterrod",
+      "bucket": "masterrod"
+    },
+    {
+      "id": "masterrod-3200565-d0",
+      "part_id": "masterrod-3200565",
+      "family": "masterrod",
+      "bucket": "masterrod"
+    },
+    {
+      "id": "pillowblock-1900150-d0",
+      "part_id": "pillowblock-1900150",
+      "family": "pillowblock",
+      "bucket": "pillowblock"
+    },
+    {
+      "id": "pillowblock-1900241-d0",
+      "part_id": "pillowblock-1900241",
+      "family": "pillowblock",
+      "bucket": "pillowblock"
+    },
+    {
+      "id": "pillowblock-1900327-d0",
+      "part_id": "pillowblock-1900327",
+      "family": "pillowblock",
+      "bucket": "pillowblock"
+    },
+    {
+      "id": "pin-1600129-d0",
+      "part_id": "pin-1600129",
+      "family": "pin",
+      "bucket": "pin"
+    },
+    {
+      "id": "pin-1600317-d0",
+      "part_id": "pin-1600317",
+      "family": "pin",
+      "bucket": "pin"
+    },
+    {
+      "id": "pin-1600348-d0",
+      "part_id": "pin-1600348",
+      "family": "pin",
+      "bucket": "pin"
+    },
+    {
+      "id": "plate-200084-d0",
+      "part_id": "plate-200084",
+      "family": "plate",
+      "bucket": "plate_holes_edges"
+    },
+    {
+      "id": "plate-600879-d0",
+      "part_id": "plate-600879",
+      "family": "plate",
+      "bucket": "plate_edges"
+    },
+    {
+      "id": "plate-700873-d0",
+      "part_id": "plate-700873",
+      "family": "plate",
+      "bucket": "plate_all"
+    },
+    {
+      "id": "shaft-500191-d0",
+      "part_id": "shaft-500191",
+      "family": "shaft",
+      "bucket": "shaft_holes"
+    },
+    {
+      "id": "shaft-800475-d0",
+      "part_id": "shaft-800475",
+      "family": "shaft",
+      "bucket": "shaft_full"
+    },
+    {
+      "id": "shaft-801102-d0",
+      "part_id": "shaft-801102",
+      "family": "shaft",
+      "bucket": "shaft_full"
+    },
+    {
+      "id": "square_nut-1000551-d0",
+      "part_id": "square_nut-1000551",
+      "family": "square_nut",
+      "bucket": "square_nut"
+    },
+    {
+      "id": "square_nut-1000800-d0",
+      "part_id": "square_nut-1000800",
+      "family": "square_nut",
+      "bucket": "square_nut"
+    },
+    {
+      "id": "square_nut-1001000-d0",
+      "part_id": "square_nut-1001000",
+      "family": "square_nut",
+      "bucket": "square_nut"
+    },
+    {
+      "id": "wingnut-1100098-d0",
+      "part_id": "wingnut-1100098",
+      "family": "wingnut",
+      "bucket": "wingnut"
+    },
+    {
+      "id": "wingnut-1100227-d0",
+      "part_id": "wingnut-1100227",
+      "family": "wingnut",
+      "bucket": "wingnut"
+    },
+    {
+      "id": "wingnut-1100924-d0",
+      "part_id": "wingnut-1100924",
+      "family": "wingnut",
+      "bucket": "wingnut"
+    }
+  ]
+}

@@ -8,7 +8,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from vcm import benchmark, codex, dataset, ollama, score
+from vcm import benchmark, codex, dataset, ollama, score, sft_data
 from vcm.benchmark import BENCHMARKS
 from vcm.build import build, reference_problem
 from vcm.check import best_file, check_pair, describe
@@ -186,6 +186,34 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 1 if totals["unfinished"] else 0
 
 
+def cmd_sft_prepare(args: argparse.Namespace) -> int:
+    families = tuple(args.families.split(",")) if args.families else sft_data.ALL_FAMILIES
+    info = sft_data.prepare_bundle(
+        DATASET,
+        args.out,
+        preset=args.preset,
+        families=families,
+        script_variant=args.script_variant,
+        include_dirty=args.include_dirty,
+        thinking_mode=args.thinking,
+        seed=args.seed,
+        parts_root=PARTS if PARTS.is_dir() else None,
+    )
+    c = info["counts"]
+    a = info["audit"]
+    print(
+        f"prepared {args.preset} bundle in {args.out}: "
+        f"{c['train_rows']} train ({c['train_parts']} parts), "
+        f"{c['val_rows']} val ({c['val_parts']} parts)"
+    )
+    print(
+        f"audit: excluded {a['excluded_forbidden_part']} forbidden, "
+        f"{a['excluded_benchmark_twin']} benchmark twins, "
+        f"{a['excluded_val_part']} val parts"
+    )
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     try:
         server = make_server(RUNS.parent / "demo", args.port)
@@ -241,6 +269,22 @@ def main(argv: list[str] | None = None) -> int:
     trial.add_argument("--parts", type=Path, default=Path("configs/checker_parts.json"))
     trial.add_argument("--out", type=Path, default=Path("runs/checker/latest"))
     trial.set_defaults(run=cmd_validate_checker)
+    sft = commands.add_parser("sft", help="prepare SFT datasets, import models, and check on val")
+    sft_cmds = sft.add_subparsers(required=True, metavar="SFT_COMMAND")
+    sft_prep = sft_cmds.add_parser("prepare", help="build a leak-audited SFT dataset bundle")
+    sft_prep.add_argument("--preset", choices=sft_data.PRESETS, default="starter")
+    sft_prep.add_argument("--out", type=Path, required=True, help="a new or empty folder")
+    sft_prep.add_argument(
+        "--families", help="comma-separated family list (default: all 20 clean families)"
+    )
+    sft_prep.add_argument("--script-variant", choices=sft_data.SCRIPT_VARIANTS, default="canonical")
+    sft_prep.add_argument(
+        "--include-dirty", action="store_true", help="also add dirty copies of selected train parts"
+    )
+    sft_prep.add_argument("--thinking", choices=sft_data.THINKING_MODES, default="none")
+    sft_prep.add_argument("--seed", type=int, default=sft_data.SFT_TRAIN_SEED)
+    sft_prep.set_defaults(run=cmd_sft_prepare)
+
     demo = commands.add_parser("demo", help="open a one-page demo in the browser")
     demo.add_argument("--port", type=int, default=8000)
     demo.set_defaults(run=cmd_demo)
