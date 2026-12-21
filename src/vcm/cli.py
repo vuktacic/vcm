@@ -8,7 +8,17 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from vcm import benchmark, codex, dataset, ollama, openai_compat, score, sft_data, sft_ollama
+from vcm import (
+    benchmark,
+    codex,
+    compare,
+    dataset,
+    ollama,
+    openai_compat,
+    score,
+    sft_data,
+    sft_ollama,
+)
 from vcm.benchmark import BENCHMARKS
 from vcm.build import build, reference_problem
 from vcm.check import best_file, check_pair, describe
@@ -271,6 +281,25 @@ def cmd_sft_eval_val(args: argparse.Namespace) -> int:
     return 1 if totals["unfinished"] else 0
 
 
+def cmd_compare(args: argparse.Namespace) -> int:
+    labels = args.label or []
+    if labels and len(labels) != len(args.runs):
+        raise InputError("--label must be given once per run (or omitted)")
+    loaded = [
+        compare.load_run(path, labels[i] if labels else None) for i, path in enumerate(args.runs)
+    ]
+    report = compare.compare_runs(loaded)
+    md = compare.render_markdown(report)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(md)
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(report, indent=2) + "\n")
+    print(md, end="")
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     try:
         server = make_server(RUNS.parent / "demo", args.port)
@@ -380,6 +409,17 @@ def main(argv: list[str] | None = None) -> int:
         "--rebuild", action="store_true", help="with --rescore, rerun scripts first"
     )
     sft_val.set_defaults(run=cmd_sft_eval_val)
+
+    cmp_cmd = commands.add_parser(
+        "compare", help="compare two or more eval runs on the same benchmark"
+    )
+    cmp_cmd.add_argument("runs", nargs="+", type=Path, help="baseline run first, then candidates")
+    cmp_cmd.add_argument(
+        "--label", action="append", help="friendly label for each run (repeat in order)"
+    )
+    cmp_cmd.add_argument("--out", type=Path, help="write Markdown report to this path")
+    cmp_cmd.add_argument("--json", type=Path, help="write structured comparison JSON to this path")
+    cmp_cmd.set_defaults(run=cmd_compare)
 
     demo = commands.add_parser("demo", help="open a one-page demo in the browser")
     demo.add_argument("--port", type=int, default=8000)
