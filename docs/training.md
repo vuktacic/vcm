@@ -72,9 +72,10 @@ uv run python training/train_sft.py \
 
 Hardware configs under `training/configs/`:
 
-- `qwen35_2b_local_4bit.json` — 4-bit QLoRA (`unsloth/Qwen3.5-2B-unsloth-bnb-4bit`) for 6 GB VRAM.
-- `qwen35_2b_cloud_bf16.json` — 16-bit bf16 LoRA (`unsloth/Qwen3.5-2B`) at full native resolution.
-- `qwen35_4b_cloud_bf16.json` — 16-bit bf16 LoRA (`unsloth/Qwen3.5-4B`) for scale-up.
+- `qwen35_2b_local_4bit.json` — 4-bit QLoRA (`unsloth/Qwen3.5-2B`, `load_in_4bit: true`) for 6 GB VRAM.
+- `qwen35_2b_cloud_bf16.json` — 16-bit bf16 LoRA (`unsloth/Qwen3.5-2B`, `r=16`, `q8_0`) at full native resolution.
+- `qwen35_2b_medium_bf16.json` — 16-bit bf16 LoRA (`unsloth/Qwen3.5-2B`, `r=32`, 2 epochs, `q8_0`) for the 5,000-part `medium` bundle.
+- `qwen35_4b_cloud_bf16.json` — 16-bit bf16 LoRA (`unsloth/Qwen3.5-4B`, `r=16`, `q6_k`) for scale-up.
 
 ### Running on Google Colab (recommended for MVP 3)
 
@@ -112,6 +113,9 @@ uv run vcm sft import-ollama runs/sft/exports/qwen35_2b_starter --name vcm-qwen3
 # Check on the train-derived validation split first (never peek at held-out benchmarks)
 uv run vcm sft eval-val --model ollama:vcm-qwen3.5-2b-sft
 
+# Optional multi-turn traceback repair loop (retries failed scripts with their Python/CadQuery log)
+uv run vcm sft eval-val --model ollama:vcm-qwen3.5-2b-sft --repairs 1
+
 # Final evaluation on the untouched held-out benchmark
 uv run vcm eval broad --model ollama:vcm-qwen3.5-2b-sft
 ```
@@ -138,3 +142,53 @@ uv run vcm compare \
 `vcm compare` refuses to mix runs from different benchmarks or part hashes, and reports micro/macro
 pass rates with 95% Wilson intervals, failure breakdowns, per-family scores, and paired McNemar
 gain/loss flips.
+
+## 5. Completed MVP 3 results
+
+### Official `broad` benchmark (100 held-out parts, single-shot, `--repairs 0`)
+
+| Model | Valid solids | Shape correct (`≤0.01 mm`, 95% CI) | Macro shape | Shape + orient | Mean IoU | Med latency |
+|---|---:|---:|---:|---:|---:|---:|
+| `gpt-6.3-astra` (medium) | 99 / 100 | 96 / 100 (90–98%) | 96.1% | 94 / 100 | 0.990 | 16.0 s |
+| `qwen3.5:4b` (base, no thinking) | 0 / 100 | 0 / 100 (0–4%) | 0.0% | 0 / 100 | 0.000 | 51.7 s |
+| `qwen3.5:2b` (base, no thinking) | 0 / 100 | 0 / 100 (0–4%) | 0.0% | 0 / 100 | 0.000 | 40.5 s |
+| `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, 1k SFT) | **54 / 100** | **23 / 100 (16–32%)** | **23.1%** | **21 / 100** | **0.426** | 25.4 s |
+| `vcm-qwen3.5-4b:starter-t01` (`Q4_K_M`, 1k SFT) | 34 / 100 | 10 / 100 (6–17%) | 10.4% | 9 / 100 | 0.252 | 42.6 s |
+
+- SFT 2B `starter-t01` tied `gpt-6.3-astra` on `lever` (`4/6`) and passed `link` (`4/6`), `wingnut`
+  (`4/6`), `square_nut` (`3/5`), `locknut` (`3/6`), and `pin` (`2/6`) with verified zero data
+  leakage against `broad`, `narrow`, and `never_train_on.json`.
+
+### Train-derived `sft_val` ablations (18 held-out parts, `--per-family 1`)
+
+| Model & decoding | Valid solids | Exact shape + orient (`≤0.01 mm`) | Exact outer size | Mean IoU (all 18) | Mean IoU (valid) |
+|---|---:|---:|---:|---:|---:|
+| `vcm-qwen3.5-2b:starter` (`Q8_0`, `t=1.0, pp=1.5`) | 9 / 18 (50%) | 2 / 18 (11%) | 5 / 18 | 0.303 | 0.605 |
+| `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, `t=0.1, pp=0`) | 11 / 18 (61%) | 4 / 18 (22%) | 7 / 18 | 0.432 | 0.706 |
+| `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, `--repairs 2`) | **13 / 18 (72%)** | 4 / 18 (22%) | 7 / 18 | 0.483 | 0.669 |
+| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `t=0.1, pp=0`) | 10 / 18 (56%) | **7 / 18 (39%)** | **9 / 18** | **0.536** | **0.965** |
+
+### Completed Colab L4 training runs (`starter`, 1,000 canonical parts, 3 epochs / 189 steps)
+
+| Run | Precision / LoRA | Peak VRAM (L4) | Steady step time | Final unseen `eval_loss` (54 val) | Colab cost |
+|---|---|---:|---:|---:|---:|
+| `qwen35_2b_cloud_bf16` | bf16, `r=16`, vision+lang | 18.6 / 22.6 GB | 36.0 s/step | `0.0431` (step 150) | 6.51 CU |
+| `qwen35_4b_cloud_bf16` | bf16, `r=16`, vision+lang | 18.4 / 22.6 GB | 52.8 s/step | `0.0341` (step 189) | 9.10 CU |
+
+### Key empirical findings
+
+- **Native resolution matters:** Fixing Unsloth's `UnslothVisionDataCollator` wrapper so
+  `resize="max"` reaches `_UnslothVisionDataCollatorBase` raised vision tokens from ~360 (512 px
+  downscale) to ~2,040 native tokens per drawing.
+- **Code-friendly decoding:** Switching SFT inference from Qwen's chat defaults
+  (`temperature=1.0, presence_penalty=1.5`) to `temperature=0.1, presence_penalty=0` eliminated
+  variable-renaming typos and doubled 2B's exact pass rate on `sft_val` (`11% → 22%`).
+- **Quantization sensitivity on Qwen3.5-4B:** Naive `Q4_K_M` (without an importance matrix)
+  severely degraded 4B despite its superior `bf16` validation loss (`0.0341` vs `0.0431`).
+  Re-quantizing the exact same merged 16-bit 4B checkpoint to `Q6_K` jumped `sft_val` exact pass to
+  `7/18 (39%)` with `0.965` mean IoU across valid solids; setting `PARAMETER num_gpu 99` in the
+  Ollama Modelfile keeps `4B Q6_K` 100% on a 6 GB RTX 4050 at full `16,384` context (~19 tok/s).
+- **Traceback repair loop (`--repairs`):** On single-turn SFT 2B, repair #1 rescued both
+  `invalid_solid` failures (`61% → 72%` valid, `0.432 → 0.483` mean IoU), while repair #2 added
+  latency without additional rescues — pointing to `--repairs 1` (and multi-turn repair SFT in
+  MVP 4) as the right default.
