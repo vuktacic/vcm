@@ -8,7 +8,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from vcm import benchmark, codex, dataset, ollama, score, sft_data
+from vcm import benchmark, codex, dataset, ollama, score, sft_data, sft_ollama
 from vcm.benchmark import BENCHMARKS
 from vcm.build import build, reference_problem
 from vcm.check import best_file, check_pair, describe
@@ -214,6 +214,17 @@ def cmd_sft_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sft_import_ollama(args: argparse.Namespace) -> int:
+    record = sft_ollama.import_to_ollama(
+        args.export_dir,
+        args.name,
+        require_mmproj=not args.allow_no_mmproj,
+    )
+    print(f"imported {record['ollama_name']} from {args.export_dir}")
+    print(f"evaluate with: uv run vcm eval broad --model ollama:{record['ollama_name']}")
+    return 0
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     try:
         server = make_server(RUNS.parent / "demo", args.port)
@@ -284,6 +295,18 @@ def main(argv: list[str] | None = None) -> int:
     sft_prep.add_argument("--thinking", choices=sft_data.THINKING_MODES, default="none")
     sft_prep.add_argument("--seed", type=int, default=sft_data.SFT_TRAIN_SEED)
     sft_prep.set_defaults(run=cmd_sft_prepare)
+
+    sft_imp = sft_cmds.add_parser(
+        "import-ollama", help="generate a Qwen3.5 Modelfile and register GGUF weights in Ollama"
+    )
+    sft_imp.add_argument("export_dir", type=Path, help="folder containing exported .gguf files")
+    sft_imp.add_argument("--name", required=True, help="Ollama model tag, e.g. vcm-qwen3.5-2b-sft")
+    sft_imp.add_argument(
+        "--allow-no-mmproj",
+        action="store_true",
+        help="allow importing without a vision mmproj*.gguf file (text-only tests)",
+    )
+    sft_imp.set_defaults(run=cmd_sft_import_ollama)
 
     demo = commands.add_parser("demo", help="open a one-page demo in the browser")
     demo.add_argument("--port", type=int, default=8000)
