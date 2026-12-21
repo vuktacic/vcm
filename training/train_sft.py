@@ -9,6 +9,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import ast
 import inspect
 import io
 import json
@@ -320,22 +321,130 @@ def _load_vision_examples(
     return LazyVisionDataset(parquet_path, max_image_pixels, limit=limit)
 
 
-def _build_collator(model: Any, tokenizer: Any, *, enable_thinking: bool) -> Any:
+QWEN35_INSTRUCTION_PART = "<|im_start|>user\n"
+# Verified against unsloth/Qwen3.5-2B/chat_template.jinja:
+# - enable_thinking=False prefills `<|im_start|>assistant\n<think>\n\n</think>\n\n`
+# - enable_thinking=True  prefills `<|im_start|>assistant\n<think>\n`
+QWEN35_RESPONSE_PART_NO_THINK = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+QWEN35_RESPONSE_PART_THINK = "<|im_start|>assistant\n<think>\n"
+
+
+def response_part_for_mode(*, enable_thinking: bool) -> str:
+    """Exact assistant prefix to mask up to for Qwen3.5 train_on_responses_only."""
+    return QWEN35_RESPONSE_PART_THINK if enable_thinking else QWEN35_RESPONSE_PART_NO_THINK
+
+
+def inspect_smoke_output(raw_text: str) -> dict:
+    """Check whether a post-smoke sample reply is valid JSON and syntactically valid Python."""
+    text = raw_text.strip()
+    if "</think>" in text:
+        text = text.split("</think>", 1)[1].strip()
+    result = {
+        "valid_json": False,
+        "valid_python_syntax": False,
+        "assigns_result": False,
+        "parse_error": "",
+        "syntax_error": "",
+    }
+    try:
+        script, _unresolved = vcm_model.parse_reply(text)
+        result["valid_json"] = True
+    except ValueError as err:
+        result["parse_error"] = str(err)
+        return result
+    try:
+        tree = ast.parse(script)
+        result["valid_python_syntax"] = True
+    except SyntaxError as err:
+        result["syntax_error"] = f"line {err.lineno}: {err.msg}"
+        return result
+    result["assigns_result"] = any(
+        isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "result" for t in node.targets)
+        for node in ast.walk(tree)
+    )
+    return result
+
+
+def _build_collator(
+    model: Any,
+    tokenizer: Any,
+    *,
+    enable_thinking: bool,
+    max_seq_length: int,
+) -> Any:
     from unsloth.trainer import UnslothVisionDataCollator
 
     sig = inspect.signature(UnslothVisionDataCollator.__init__)
     kwargs: dict[str, Any] = {}
+    if "max_seq_length" in sig.parameters:
+        kwargs["max_seq_length"] = max_seq_length
     if "train_on_responses_only" in sig.parameters:
         kwargs["train_on_responses_only"] = True
         if "instruction_part" in sig.parameters:
-            kwargs["instruction_part"] = "<|im_start|>user\n"
+            kwargs["instruction_part"] = QWEN35_INSTRUCTION_PART
         if "response_part" in sig.parameters:
-            kwargs["response_part"] = "<|im_start|>assistant\n"
+            kwargs["response_part"] = response_part_for_mode(enable_thinking=enable_thinking)
     if "chat_template_kwargs" in sig.parameters:
         kwargs["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
     elif "enable_thinking" in sig.parameters:
         kwargs["enable_thinking"] = enable_thinking
     return UnslothVisionDataCollator(model, tokenizer, **kwargs)
+
+
+def _verify_collator_masking(collator: Any, sample: dict) -> dict:
+    """Fail fast before step 0 if response-only masking masks everything or nothing."""
+    batch = collator([sample])
+    labels = batch["labels"]
+    total = int(labels.numel())
+    masked = int((labels == -100).sum().item())
+    supervised = total - masked
+    if supervised <= 0:
+        raise RuntimeError(
+            "response-only masking left 0 supervised tokens — check response_part vs chat template"
+        )
+    if masked <= 0:
+        raise RuntimeError("response-only masking masked 0 prompt tokens — check instruction_part")
+    return {"total_tokens": total, "masked_tokens": masked, "supervised_tokens": supervised}
+
+
+def _run_smoke_decode(
+    model: Any,
+    tokenizer: Any,
+    sample: dict,
+    *,
+    enable_thinking: bool,
+    out_dir: Path,
+) -> dict:
+    """Run one post-smoke inference decode on a validation drawing to verify end-to-end output."""
+    import torch
+    from unsloth import FastVisionModel
+
+    FastVisionModel.for_inference(model)
+    prompt_messages = sample["messages"][:2]
+    image = prompt_messages[1]["content"][0]["image"]
+    text = tokenizer.apply_chat_template(
+        prompt_messages,
+        tokenize=False,
+        add_generation_prompt=True,
+        enable_thinking=enable_thinking,
+    )
+    inputs = tokenizer(image, text, add_special_tokens=False, return_tensors="pt").to(model.device)
+    with torch.no_grad():
+        generated = model.generate(
+            **inputs,
+            max_new_tokens=512,
+            do_sample=False,
+            use_cache=True,
+        )
+    prompt_len = inputs["input_ids"].shape[1]
+    decoded = tokenizer.decode(generated[0][prompt_len:], skip_special_tokens=True)
+    (out_dir / "smoke_sample.txt").write_text(decoded)
+    return {
+        "output_chars": len(decoded),
+        "sample_file": "smoke_sample.txt",
+        **inspect_smoke_output(decoded),
+    }
 
 
 def run_training(
@@ -425,7 +534,13 @@ def run_training(
         dataset_kwargs={"skip_prepare_dataset": True},
         max_length=cfg.max_seq_length,
     )
-    collator = _build_collator(model, tokenizer, enable_thinking=enable_thinking)
+    collator = _build_collator(
+        model,
+        tokenizer,
+        enable_thinking=enable_thinking,
+        max_seq_length=cfg.max_seq_length,
+    )
+    mask_check = _verify_collator_masking(collator, train_data[0])
     trainer = SFTTrainer(
         model=model,
         tokenizer=tokenizer,
@@ -443,6 +558,16 @@ def run_training(
     model.save_pretrained(str(adapter_dir))
     tokenizer.save_pretrained(str(adapter_dir))
 
+    smoke_decode = None
+    if smoke and len(val_data) > 0:
+        smoke_decode = _run_smoke_decode(
+            model,
+            tokenizer,
+            val_data[0],
+            enable_thinking=enable_thinking,
+            out_dir=out_dir,
+        )
+
     steps_done = max(1, int(stats.global_step))
     sec_per_step = train_seconds / steps_done
     full_steps = _effective_steps(len(train_data), cfg)
@@ -457,6 +582,7 @@ def run_training(
         "peak_vram_allocated_mib": peak_vram_alloc_mib,
         "peak_vram_reserved_mib": peak_vram_reserved_mib,
         "peak_cpu_rss_mib": peak_rss_mib,
+        "collator_mask_check": mask_check,
         "total_seconds": round(time.monotonic() - t0, 2),
         "train_seconds": round(train_seconds, 2),
         "steps_completed": steps_done,
@@ -465,6 +591,7 @@ def run_training(
         "final_train_loss": round(float(stats.training_loss), 5),
         "projected_full_run_steps": full_steps,
         "projected_full_run_costs": estimate_gpu_costs(sec_per_step, full_steps),
+        "smoke_decode": smoke_decode,
     }
     (out_dir / "telemetry.json").write_text(json.dumps(telemetry, indent=2) + "\n")
 

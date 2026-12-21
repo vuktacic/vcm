@@ -182,3 +182,26 @@ def test_lazy_vision_dataset_decodes_and_resizes_on_demand(tmp_path):
     assert img.size[0] > img.size[1]
     assert len(ds[:2]) == 2
     assert ds[-1]["messages"][2]["content"][0]["text"] == assistant_json
+
+
+def test_qwen35_response_part_and_smoke_output_checker():
+    mod = _load_train_module()
+    assert mod.response_part_for_mode(enable_thinking=False) == (
+        "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    )
+    assert mod.response_part_for_mode(enable_thinking=True) == "<|im_start|>assistant\n<think>\n"
+
+    good = sft_data.format_assistant_json(
+        "import cadquery as cq\nresult = cq.Workplane('XY').box(1, 1, 1)\n"
+    )
+    checked = mod.inspect_smoke_output(good)
+    assert checked["valid_json"] and checked["valid_python_syntax"] and checked["assigns_result"]
+
+    with_think = f"<think>\nProjection: first.\n</think>\n\n{good}"
+    assert mod.inspect_smoke_output(with_think)["assigns_result"] is True
+
+    bad_py = sft_data.format_assistant_json("def broken(:\n")
+    checked_bad = mod.inspect_smoke_output(bad_py)
+    assert checked_bad["valid_json"] is True and checked_bad["valid_python_syntax"] is False
+
+    assert mod.inspect_smoke_output("not json")["valid_json"] is False
