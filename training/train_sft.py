@@ -932,6 +932,7 @@ def check_collator_cpu(
     from types import SimpleNamespace
 
     from transformers import AutoConfig, AutoProcessor
+    from unsloth_zoo.vision_utils import UnslothVisionDataCollator
 
     info = sft_data.verify_bundle(dataset_dir, check_prompt=check_prompt)
     enable_thinking = info["thinking_mode"] != "none"
@@ -943,6 +944,7 @@ def check_collator_cpu(
         processor,
         enable_thinking=enable_thinking,
         max_seq_length=cfg.max_seq_length,
+        collator_cls=UnslothVisionDataCollator,
     )
     train_data = _load_vision_examples(
         dataset_dir / "train.parquet", cfg.max_image_pixels, limit=num_samples
