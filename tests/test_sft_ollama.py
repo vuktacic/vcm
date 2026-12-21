@@ -103,3 +103,19 @@ def test_export_script_resolves_train_run_defaults(tmp_path):
     assert adapter == tmp_path / "adapter"
     assert quant == "q8_0"
     assert prov["base_model"] == "unsloth/Qwen3.5-2B"
+
+
+def test_collect_gguf_outputs_moves_unsloth_sibling_dir(tmp_path):
+    mod = _load_export_module()
+    out_dir = tmp_path / "export"
+    out_dir.mkdir()
+    sibling = tmp_path / "export_gguf"
+    sibling.mkdir()
+    (sibling / "Qwen3.5-2B.Q8_0.gguf").write_bytes(b"weights")
+    (sibling / "Qwen3.5-2B.BF16-mmproj.gguf").write_bytes(b"projector")
+
+    mod._collect_gguf_outputs(out_dir)
+
+    model_gguf, mmproj_gguf = sft_ollama.find_gguf_files(out_dir)
+    assert model_gguf.name == "Qwen3.5-2B.Q8_0.gguf"
+    assert mmproj_gguf is not None and mmproj_gguf.name == "Qwen3.5-2B.BF16-mmproj.gguf"

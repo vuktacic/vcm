@@ -5,10 +5,24 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
 from vcm import sft_ollama
+
+
+def _collect_gguf_outputs(out_dir: Path) -> None:
+    """Move GGUF files from Unsloth's sibling ``<out_dir>_gguf`` directory into ``out_dir``."""
+    if any(out_dir.glob("*.gguf")):
+        return
+    sibling = out_dir.parent / f"{out_dir.name}_gguf"
+    if not sibling.is_dir():
+        return
+    for gguf in sorted(sibling.glob("*.gguf")):
+        dest = out_dir / gguf.name
+        if not dest.exists():
+            shutil.move(str(gguf), str(dest))
 
 
 def _sha256_file(path: Path) -> str:
@@ -72,6 +86,7 @@ def export_checkpoint(
         tokenizer,
         quantization_method=quantization,
     )
+    _collect_gguf_outputs(out_dir)
 
     model_gguf, mmproj_gguf = sft_ollama.find_gguf_files(out_dir)
     modelfile_written = False
