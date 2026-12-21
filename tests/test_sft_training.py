@@ -27,7 +27,7 @@ def _load_train_module():
 def test_all_shipped_configs_load_cleanly():
     mod = _load_train_module()
     configs = sorted(CONFIG_DIR.glob("*.json"))
-    assert len(configs) == 3
+    assert len(configs) >= 4
     for path in configs:
         cfg = mod.load_config(path)
         assert cfg.model_name.startswith("unsloth/Qwen3.5-")

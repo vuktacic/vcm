@@ -72,9 +72,21 @@ class OpenAICompat:
             "schema_sha256": sha256(model.SCHEMA.read_text()),
         }
 
-    def generate(self, drawing: Path, out: Path) -> ModelReply:
+    def _base_messages(self, drawing: Path) -> list[dict]:
         encoded = base64.b64encode(drawing.read_bytes()).decode()
         data_uri = f"data:{_mime_type(drawing)};base64,{encoded}"
+        return [
+            {"role": "system", "content": model.INSTRUCTIONS},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": data_uri}},
+                    {"type": "text", "text": model.PROMPT.read_text()},
+                ],
+            },
+        ]
+
+    def _chat(self, messages: list[dict], out: Path) -> ModelReply:
         schema = json.loads(model.SCHEMA.read_text())
         body = {
             "model": self.name,
@@ -84,16 +96,7 @@ class OpenAICompat:
                 "json_schema": {"name": "vcm_cadquery", "strict": True, "schema": schema},
             },
             "chat_template_kwargs": {"enable_thinking": self.think},
-            "messages": [
-                {"role": "system", "content": model.INSTRUCTIONS},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": data_uri}},
-                        {"type": "text", "text": model.PROMPT.read_text()},
-                    ],
-                },
-            ],
+            "messages": messages,
         }
         try:
             with self._call("/chat/completions", body, model.CALL_TIMEOUT_S) as response:
@@ -130,3 +133,9 @@ class OpenAICompat:
         except ValueError as error:
             return ModelReply(Outcome.BAD_RESPONSE, str(error), usage=usage)
         return ModelReply(Outcome.OK, "", script, unresolved, usage)
+
+    def generate(self, drawing: Path, out: Path) -> ModelReply:
+        return self._chat(self._base_messages(drawing), out)
+
+    def repair(self, drawing: Path, out: Path, *, history: list[dict[str, str]]) -> ModelReply:
+        return self._chat([*self._base_messages(drawing), *history], out)

@@ -113,7 +113,12 @@ def cmd_convert(args: argparse.Namespace) -> int:
     existed = out.exists()
     print("asking Codex for a script, then building it; this can take a few minutes", flush=True)
     try:
-        result = convert(args.drawing, out)
+        result = convert(
+            args.drawing,
+            out,
+            _model(args) if getattr(args, "model", None) else None,
+            max_repairs=getattr(args, "repairs", 0),
+        )
     except (RunPaused, KeyboardInterrupt):
         if (out / "response.json").exists():
             print(f"the model's reply is kept in {out}", flush=True)
@@ -193,6 +198,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
             _model(args),
             kind="eval",
             benchmark=args.benchmark,
+            max_repairs=args.repairs,
         )
     totals = score.totals(run)
     print(score.summarise(totals))
@@ -274,6 +280,7 @@ def cmd_sft_eval_val(args: argparse.Namespace) -> int:
             _model(args),
             kind="eval",
             benchmark="sft_val",
+            max_repairs=args.repairs,
         )
     totals = score.totals(run)
     print(score.summarise(totals))
@@ -327,6 +334,16 @@ def main(argv: list[str] | None = None) -> int:
     convert_one = commands.add_parser("convert", help="convert one PNG or JPEG drawing")
     convert_one.add_argument("drawing", type=Path)
     convert_one.add_argument("--out", type=Path, required=True, help="a new or empty folder")
+    convert_one.add_argument("--model", default="codex", help="codex, ollama:NAME, or openai:NAME")
+    convert_one.add_argument("--ollama-url", default=ollama.URL, metavar="URL")
+    convert_one.add_argument("--api-url", default=openai_compat.URL, metavar="URL")
+    convert_one.add_argument("--think", action="store_true")
+    convert_one.add_argument(
+        "--repairs",
+        type=int,
+        default=0,
+        help="retry failed scripts with their traceback up to N times (default: 0)",
+    )
     convert_one.set_defaults(run=cmd_convert)
     check = commands.add_parser("check", help="check a STEP model against its reference")
     check.add_argument("reference", type=Path)
@@ -342,6 +359,12 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("--api-url", default=openai_compat.URL, metavar="URL")
     evaluate.add_argument(
         "--think", action="store_true", help="let an Ollama/OpenAI-compat model think first"
+    )
+    evaluate.add_argument(
+        "--repairs",
+        type=int,
+        default=0,
+        help="retry failed scripts with their traceback up to N times (default: 0)",
     )
     which = evaluate.add_mutually_exclusive_group()
     which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
@@ -400,6 +423,12 @@ def main(argv: list[str] | None = None) -> int:
     sft_val.add_argument("--ollama-url", default=ollama.URL, metavar="URL")
     sft_val.add_argument("--api-url", default=openai_compat.URL, metavar="URL")
     sft_val.add_argument("--think", action="store_true")
+    sft_val.add_argument(
+        "--repairs",
+        type=int,
+        default=0,
+        help="retry failed scripts with their traceback up to N times (default: 0)",
+    )
     val_which = sft_val.add_mutually_exclusive_group()
     val_which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
     val_which.add_argument(

@@ -31,13 +31,15 @@ def _git(*args: str) -> str:
     ).stdout.strip()
 
 
-def _settings(parts: list[dataset.Part], sources: Path, tested: Model) -> dict:
+def _settings(
+    parts: list[dataset.Part], sources: Path, tested: Model, max_repairs: int = 0
+) -> dict:
     """Everything that must stay the same from a run's first part to its last."""
     part_list = json.dumps([asdict(p) for p in parts], sort_keys=True)
     drawings = hashlib.sha256()
     for part in parts:
         drawings.update(hashlib.sha256((sources / part.id / "drawing.png").read_bytes()).digest())
-    return {
+    base = {
         **tested.settings(),
         "limits": asdict(Limits()),
         "cadquery": version("cadquery"),
@@ -45,6 +47,9 @@ def _settings(parts: list[dataset.Part], sources: Path, tested: Model) -> dict:
         "drawings_sha256": drawings.hexdigest(),
         "parts_sha256": hashlib.sha256(part_list.encode()).hexdigest(),
     }
+    if max_repairs > 0:
+        base["max_repairs"] = max_repairs
+    return base
 
 
 def _start(
@@ -94,14 +99,14 @@ def _set_aside_interrupted(folder: Path) -> None:
             path.rename(aside / path.name)
 
 
-def _run_part(source: Path, run: Path, settings: dict, tested: Model) -> dict:
+def _run_part(source: Path, run: Path, settings: dict, tested: Model, max_repairs: int = 0) -> dict:
     """Convert one part, rejecting the result if the model changed since the run started."""
     folder = run / "parts" / source.name
     folder.mkdir(parents=True, exist_ok=True)
     _set_aside_interrupted(folder)
     check = json.loads((source / "meta.json").read_text())["check"]
     _build_reference(source / "reference.py", folder, check)
-    result = convert(source / "drawing.png", folder, tested)
+    result = convert(source / "drawing.png", folder, tested, max_repairs=max_repairs)
     try:
         _check_unchanged(run, {**settings, **result["settings"]})
     except InputError:
@@ -202,6 +207,7 @@ def run_parts(
     tested: Model | None = None,
     kind: str = "smoke",
     benchmark: str | None = None,
+    max_repairs: int = 0,
 ) -> Path:
     """Convert each part once and write the report, even if the run stops early.
 
@@ -211,7 +217,7 @@ def run_parts(
     tested = tested or Codex()
     if resume:
         _require_run(resume, kind)
-    settings = _settings(parts, sources, tested)
+    settings = _settings(parts, sources, tested, max_repairs=max_repairs)
     if resume:
         _check_unchanged(resume, settings)
     run = resume or _start(runs, parts, settings, kind, benchmark)
@@ -224,11 +230,16 @@ def run_parts(
                 print(f"{label}: already converted", flush=True)
             else:
                 # Codex can update itself, and drawings can be edited, between parts.
-                _check_unchanged(run, _settings(parts, sources, tested))
+                _check_unchanged(run, _settings(parts, sources, tested, max_repairs=max_repairs))
                 print(f"{label}: working", flush=True)
-                result = _run_part(sources / part.id, run, settings, tested)
+                result = _run_part(
+                    sources / part.id, run, settings, tested, max_repairs=max_repairs
+                )
                 detail = f" ({result['detail']})" if result["detail"] else ""
-                outcome = f"{result['outcome']}{detail}, {result['seconds']:.0f} s"
+                repaired = (
+                    f" [repaired x{result['repairs_used']}]" if result.get("repairs_used") else ""
+                )
+                outcome = f"{result['outcome']}{detail}{repaired}, {result['seconds']:.0f} s"
                 print(f"{label}: {outcome}", flush=True)
             if kind == "eval" and not (folder / "check.json").exists():
                 _check_part(folder)

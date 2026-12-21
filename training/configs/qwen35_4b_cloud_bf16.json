@@ -25,5 +25,5 @@
   "save_steps": 100,
   "smoke_max_steps": 20,
   "seed": 20261220,
-  "gguf_quantization": "q4_k_m"
+  "gguf_quantization": "q6_k"
 }

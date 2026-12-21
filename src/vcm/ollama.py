@@ -55,21 +55,14 @@ class Ollama:
             "schema_sha256": sha256(model.SCHEMA.read_text()),
         }
 
-    def generate(self, drawing: Path, out: Path) -> ModelReply:
+    def _chat(self, messages: list[dict], out: Path) -> ModelReply:
         body = {
             "model": self.name,
             "stream": True,
             "think": self.think,
             "options": OPTIONS,
             "format": json.loads(model.SCHEMA.read_text()),
-            "messages": [
-                {"role": "system", "content": model.INSTRUCTIONS},
-                {
-                    "role": "user",
-                    "content": model.PROMPT.read_text(),
-                    "images": [base64.b64encode(drawing.read_bytes()).decode()],
-                },
-            ],
+            "messages": messages,
         }
         text, last, deadline = "", {}, time.monotonic() + model.CALL_TIMEOUT_S
         try:
@@ -102,3 +95,19 @@ class Ollama:
         except ValueError as error:
             return ModelReply(Outcome.BAD_RESPONSE, str(error), usage=usage)
         return ModelReply(Outcome.OK, "", script, unresolved, usage)
+
+    def _base_messages(self, drawing: Path) -> list[dict]:
+        return [
+            {"role": "system", "content": model.INSTRUCTIONS},
+            {
+                "role": "user",
+                "content": model.PROMPT.read_text(),
+                "images": [base64.b64encode(drawing.read_bytes()).decode()],
+            },
+        ]
+
+    def generate(self, drawing: Path, out: Path) -> ModelReply:
+        return self._chat(self._base_messages(drawing), out)
+
+    def repair(self, drawing: Path, out: Path, *, history: list[dict[str, str]]) -> ModelReply:
+        return self._chat([*self._base_messages(drawing), *history], out)

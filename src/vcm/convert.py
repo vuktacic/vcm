@@ -9,14 +9,68 @@ from pathlib import Path
 
 from vcm.build import BuildResult, Outcome, build
 from vcm.codex import Codex
-from vcm.model import Model
+from vcm.model import REPAIRABLE_OUTCOMES, Model, ModelReply, format_repair_message
 from vcm.sandbox import require_tools
 
 SIGNATURES = {b"\x89PNG\r\n\x1a\n": ".png", b"\xff\xd8\xff": ".jpg"}
+_ARCHIVE_FILES = (
+    "generated.py",
+    "generated.log",
+    "generated-inspect.log",
+    "response.json",
+    "events.jsonl",
+)
 
 
 class InputError(Exception):
     """The drawing or output folder can't be used."""
+
+
+def _read_log_tail(path: Path, max_bytes: int = 8192) -> str:
+    if not path.is_file():
+        return ""
+    with path.open("rb") as f:
+        f.seek(max(0, path.stat().st_size - max_bytes))
+        return f.read().decode(errors="replace")
+
+
+def _archive_attempt(out: Path, attempt: int) -> None:
+    folder = out / f"attempt-{attempt}"
+    folder.mkdir(exist_ok=True)
+    for name in _ARCHIVE_FILES:
+        src = out / name
+        if src.is_file():
+            shutil.copyfile(src, folder / name)
+
+
+def _merge_usage(total: dict, extra: dict) -> dict:
+    merged = dict(total)
+    for key, val in extra.items():
+        if isinstance(val, (int, float)) and isinstance(merged.get(key, 0), (int, float)):
+            merged[key] = merged.get(key, 0) + val
+        elif key not in merged:
+            merged[key] = val
+    return merged
+
+
+def _run_reply(reply: ModelReply, out: Path) -> BuildResult:
+    if reply.outcome is Outcome.OK:
+        assert reply.script is not None
+        script = out / "generated.py"
+        script.write_text(reply.script)
+        return build(script, out, "generated")
+    return BuildResult(reply.outcome, reply.detail)
+
+
+def _prior_assistant_text(out: Path, reply: ModelReply) -> str:
+    resp_file = out / "response.json"
+    if resp_file.is_file():
+        text = resp_file.read_text()
+        if text.strip():
+            return text
+    if reply.script is not None:
+        return json.dumps({"script": reply.script, "unresolved": reply.unresolved})
+    return ""
 
 
 def image_suffix(path: Path) -> str:
@@ -40,13 +94,22 @@ def write_json(path: Path, data: dict) -> None:
     os.replace(temporary, path)
 
 
-def convert(drawing: Path, out: Path, model: Model | None = None) -> dict:
-    """Convert drawing into out. result.json is written last and marks completion."""
+def convert(drawing: Path, out: Path, model: Model | None = None, *, max_repairs: int = 0) -> dict:
+    """Convert drawing into out. result.json is written last and marks completion.
+
+    When max_repairs > 0 and the model implements ``repair()``, repairable failures
+    (script errors, invalid solids, missing result, bad response) are fed back with
+    their Python/CadQuery traceback up to ``max_repairs`` times.
+    """
+    if max_repairs < 0:
+        raise InputError("--repairs must be non-negative")
     started = time.monotonic()
     suffix = image_suffix(drawing)
     require_tools()
     model = model or Codex()
-    settings = model.settings()
+    settings = dict(model.settings())
+    if max_repairs > 0:
+        settings["max_repairs"] = max_repairs
     out.mkdir(parents=True, exist_ok=True)
     kept_drawing = out / f"drawing{suffix}"
     shutil.copyfile(drawing, kept_drawing)
@@ -54,23 +117,55 @@ def convert(drawing: Path, out: Path, model: Model | None = None) -> dict:
     asked = time.monotonic()
     reply = model.generate(kept_drawing, out)
     model_seconds = time.monotonic() - asked
-    if reply.outcome is Outcome.OK:
-        script = out / "generated.py"
-        script.write_text(reply.script)
-        built = build(script, out, "generated")
-    else:
-        built = BuildResult(reply.outcome, reply.detail)
+    total_usage = dict(reply.usage)
+    built = _run_reply(reply, out)
 
-    result = {
+    repair_history: list[dict] = []
+    history: list[dict[str, str]] = []
+    repairs_used = 0
+    repair_fn = getattr(model, "repair", None)
+    while (
+        repairs_used < max_repairs and built.outcome in REPAIRABLE_OUTCOMES and callable(repair_fn)
+    ):
+        attempt = repairs_used + 1
+        repair_history.append(
+            {"attempt": attempt, "outcome": str(built.outcome), "detail": built.detail}
+        )
+        prior_text = _prior_assistant_text(out, reply)
+        log_tail = _read_log_tail(out / "generated.log")
+        if not log_tail and built.outcome is Outcome.INVALID_SOLID:
+            log_tail = _read_log_tail(out / "generated-inspect.log")
+        _archive_attempt(out, attempt)
+
+        if prior_text:
+            history.append({"role": "assistant", "content": prior_text})
+        history.append(
+            {
+                "role": "user",
+                "content": format_repair_message(built.outcome, built.detail, log_tail),
+            }
+        )
+
+        asked = time.monotonic()
+        reply = repair_fn(kept_drawing, out, history=history)
+        model_seconds += time.monotonic() - asked
+        total_usage = _merge_usage(total_usage, reply.usage)
+        built = _run_reply(reply, out)
+        repairs_used += 1
+
+    result: dict = {
         "outcome": built.outcome,
         "detail": built.detail,
         "note": built.note,
         "unresolved": reply.unresolved,
-        "usage": reply.usage,
+        "usage": total_usage,
         "seconds": round(time.monotonic() - started, 1),
         "model_seconds": round(model_seconds, 1),
         "measurements": asdict(built.measurements) if built.measurements else None,
         "settings": settings,
     }
+    if max_repairs > 0:
+        result["repairs_used"] = repairs_used
+        result["repair_history"] = repair_history
     write_json(out / "result.json", result)
     return result

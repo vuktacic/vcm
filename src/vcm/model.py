@@ -18,6 +18,39 @@ INSTRUCTIONS = (
     "You are an expert mechanical CAD engineer. "
     "Answer from the attached drawing alone, without using tools.\n"
 )
+REPAIRABLE_OUTCOMES = frozenset(
+    {
+        Outcome.SCRIPT_ERROR,
+        Outcome.INVALID_SOLID,
+        Outcome.NO_RESULT,
+        Outcome.BAD_RESPONSE,
+    }
+)
+MAX_TRACEBACK_CHARS = 1600
+
+
+def format_repair_message(outcome: Outcome, detail: str, traceback_text: str = "") -> str:
+    """Build a concise user follow-up asking the model to fix a failed CAD script."""
+    parts = [f"Your previous CadQuery script failed ({outcome})."]
+    if detail:
+        parts.append(f"Error summary: {detail}")
+    tb = traceback_text.strip()
+    if tb:
+        if len(tb) > MAX_TRACEBACK_CHARS:
+            tb = "...\n" + tb[-MAX_TRACEBACK_CHARS:]
+        parts.append(f"Execution log / traceback:\n```\n{tb}\n```")
+    if outcome is Outcome.INVALID_SOLID:
+        parts.append(
+            "Make sure `result` is a single valid closed 3D solid "
+            "(union all touching bodies cleanly and avoid degenerate cuts or fillets)."
+        )
+    elif outcome is Outcome.NO_RESULT:
+        parts.append("Make sure the script assigns the final CadQuery solid/Workplane to `result`.")
+    parts.append(
+        "Fix the error while preserving all dimensions from the engineering drawing, "
+        "and return the complete corrected JSON object."
+    )
+    return "\n\n".join(parts)
 
 
 class RunPaused(Exception):
