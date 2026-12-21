@@ -91,6 +91,21 @@ If a run stops, add `--resume RUN`. To check a saved run again without calling t
 [docs/benchmarks.md](docs/benchmarks.md) explains the rules and metrics, and [docs/checker.md](docs/checker.md) what the checker can't
 tell.
 
+`--model ollama:NAME` runs a local model in Ollama, and `--model openai:NAME --api-url URL` runs an
+OpenAI-compatible server such as `vLLM` or `llama-server`. To compare multiple runs on the same
+benchmark side by side, run `uv run vcm compare BASE_RUN CAND_RUN`.
+
+### Fine-tuning (MVP 3)
+
+```sh
+uv run vcm sft prepare --preset starter --out runs/sft/datasets/starter
+uv run vcm sft import-ollama runs/sft/exports/my-model --name vcm-qwen3.5-2b-sft
+uv run vcm sft eval-val --model ollama:vcm-qwen3.5-2b-sft
+```
+
+[docs/training.md](docs/training.md) covers dataset contamination guards, local 2B / cloud 2B & 4B
+training configs, smoke-testing, GGUF export, and benchmark comparison.
+
 ### API-equivalent cost
 
 Conversions use your ChatGPT plan. To see what the same tokens would cost at API prices, point
