@@ -78,28 +78,25 @@ Hardware configs under `training/configs/`:
 
 ### Running on Google Colab (recommended for MVP 3)
 
-1. If the repo is private, create a self-contained git bundle (zero tokens needed in Colab):
+1. Push the private git bundle and prepared dataset bundles to your private Hugging Face dataset
+   repo (`vuktacic/vcm-sft-private`):
    ```sh
    git bundle create runs/sft/vcm-mvp3.bundle mvp-3
+   uv run hf repos create vuktacic/vcm-sft-private --type dataset --private --exist-ok
+   uv run hf upload vuktacic/vcm-sft-private runs/sft/vcm-mvp3.bundle vcm-mvp3.bundle --repo-type dataset
+   uv run hf upload vuktacic/vcm-sft-private runs/sft/datasets datasets --repo-type dataset
    ```
-2. Upload to Google Drive under `MyDrive/vcm-sft/`:
-   - `vcm-mvp3.bundle` (~200 KB)
-   - `training/colab_sft.ipynb`
-   - `datasets/smoke` (12 MB) — and optionally `starter`, `starter-mix`, `starter-think`, `medium`
-3. Open `MyDrive/vcm-sft/colab_sft.ipynb` with Google Colaboratory (or, if public,
-   `https://colab.research.google.com/github/vuktacic/vcm/blob/mvp-3/training/colab_sft.ipynb`).
-4. Select **Runtime → Change runtime type → L4 GPU** (24 GB, native bf16, ~3–4.8 CU/hr).
-5. Start with `BUNDLE = "smoke"`, `CONFIG = "qwen35_2b_cloud_bf16.json"`, `MODE = "smoke"` (~3 min,
-   <0.5 CU). Cell 3 automatically clones `vcm-mvp3.bundle` from Drive when present. The run streams
-   `step_metrics.jsonl` directly to Drive and generates `smoke_report.md` + `diagnostics.png`
-   covering:
-   - Exact vision vs. language trainable parameter counts
-   - Supervised token boundary verification (asserting `{"script":` start & complete un-truncated script)
-   - Warmup vs. steady-state `sec/step`, VRAM headroom, and CPU RSS
-   - Pre- vs. post-smoke validation loss and sample decode checks (`before` vs. `after`)
-   - Projected Colab L4 / A100 compute units and GCP USD for `starter`, `medium`, and `full`
-6. Keep `AUTO_DISCONNECT = True` so Colab automatically unassigns the GPU runtime after saving to
-   Drive and never burns idle compute units.
+2. Open `training/colab_sft.ipynb` in Google Colab, add your `HF_TOKEN` to Colab **Secrets** (key
+   icon in the left sidebar), and pick **Runtime → Change runtime type → L4 GPU** (24 GB, native
+   bf16, ~3–4.8 CU/hr).
+3. Run all cells (`BUNDLE = "smoke"`, `CONFIG = "qwen35_2b_cloud_bf16.json"`, `MODE = "smoke"`).
+   - Pulls `vcm-mvp3.bundle` and `datasets/<bundle>` from `vuktacic/vcm-sft-private` (no GitHub
+     token needed in Colab; falls back to `MyDrive/vcm-sft/` if `HF_REPO = ""`).
+   - Streams `step_metrics.jsonl` and writes `smoke_report.md`, `diagnostics.png`,
+     `requirements-freeze.txt`, `telemetry.json`, and `adapter/` to Drive, and uploads diagnostics
+     back to `vuktacic/vcm-sft-private/runs/<run>/` when `PUSH_RESULTS_TO_HF = True`.
+   - Keep `AUTO_DISCONNECT = True` so Colab automatically unassigns the GPU runtime after saving and
+     never burns idle compute units.
 
 ## 3. Export to GGUF and evaluate
 
