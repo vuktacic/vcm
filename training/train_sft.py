@@ -928,23 +928,49 @@ def check_collator_cpu(
     num_samples: int = 5,
     check_prompt: bool = True,
 ) -> dict:
-    """Verify real UnslothVisionDataCollator + Qwen3.5 processor on CPU (no weights, no GPU)."""
-    from types import SimpleNamespace
+    """Verify real Qwen3.5 processor + ResponseOnlyVisionCollator on CPU (no weights, no GPU).
 
-    from transformers import AutoConfig, AutoProcessor
-    from unsloth_zoo.vision_utils import UnslothVisionDataCollator
+    Mirrors UnslothVisionDataCollator(resize='max') directly via AutoProcessor so image grids,
+    vision token counts, and exact JSON response masking can be audited without a CUDA GPU.
+    """
+    from transformers import AutoProcessor
 
     info = sft_data.verify_bundle(dataset_dir, check_prompt=check_prompt)
     enable_thinking = info["thinking_mode"] != "none"
-    model_cfg = AutoConfig.from_pretrained(cfg.model_name)
     processor = AutoProcessor.from_pretrained(cfg.model_name)
-    stub_model = SimpleNamespace(config=model_cfg, max_seq_length=cfg.max_seq_length)
-    collator = _build_collator(
-        stub_model,
+
+    class _DirectProcessorCollator:
+        image_size = None
+
+        def __call__(self, examples: list[dict]) -> dict:
+            texts, images = [], []
+            for ex in examples:
+                msgs = ex["messages"]
+                texts.append(
+                    processor.apply_chat_template(
+                        msgs,
+                        tokenize=False,
+                        add_generation_prompt=False,
+                        enable_thinking=enable_thinking,
+                    )
+                )
+                images.append([msgs[1]["content"][0]["image"]])
+            batch = processor(
+                text=texts,
+                images=images,
+                padding=True,
+                truncation=True,
+                max_length=cfg.max_seq_length,
+                return_tensors="pt",
+                add_special_tokens=False,
+            )
+            batch["labels"] = batch["input_ids"].clone()
+            return batch
+
+    collator = ResponseOnlyVisionCollator(
+        _DirectProcessorCollator(),
         processor,
-        enable_thinking=enable_thinking,
-        max_seq_length=cfg.max_seq_length,
-        collator_cls=UnslothVisionDataCollator,
+        response_part_for_mode(enable_thinking=enable_thinking),
     )
     train_data = _load_vision_examples(
         dataset_dir / "train.parquet", cfg.max_image_pixels, limit=num_samples
