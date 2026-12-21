@@ -541,6 +541,47 @@ def inspect_smoke_output(raw_text: str) -> dict:
     return result
 
 
+def _find_subsequence(haystack: list[int], needle: list[int]) -> int:
+    """Return the end index (exclusive) of the last occurrence of needle in haystack, or -1."""
+    if not needle or len(needle) > len(haystack):
+        return -1
+    for i in range(len(haystack) - len(needle), -1, -1):
+        if haystack[i : i + len(needle)] == needle:
+            return i + len(needle)
+    return -1
+
+
+class ResponseOnlyVisionCollator:
+    """Wrap UnslothVisionDataCollator so ALL tokens up through response_part are masked to -100.
+
+    Unsloth's built-in train_on_responses_only masks between instruction_part and response_part,
+    which leaves system messages before `<|im_start|>user\\n` unmasked. Locating response_part
+    directly masks system, user, image tokens, and empty `<think>` prefill unambiguously.
+    """
+
+    def __init__(self, base_collator: Any, tokenizer: Any, response_part: str) -> None:
+        text_tok = getattr(tokenizer, "tokenizer", tokenizer)
+        self._base = base_collator
+        self._response_part = response_part
+        self._response_ids = text_tok.encode(response_part, add_special_tokens=False)
+        if not self._response_ids:
+            raise ValueError(f"response_part {response_part!r} tokenized to empty sequence")
+
+    def __call__(self, examples: list[dict]) -> dict:
+        batch = self._base(examples)
+        input_ids = batch["input_ids"]
+        labels = batch["labels"]
+        for row_idx in range(len(input_ids)):
+            seq = input_ids[row_idx].tolist()
+            end_pos = _find_subsequence(seq, self._response_ids)
+            if end_pos < 0:
+                raise RuntimeError(
+                    f"could not find response_part {self._response_part!r} in tokenized sample"
+                )
+            labels[row_idx][:end_pos] = -100
+        return batch
+
+
 def _build_collator(
     model: Any,
     tokenizer: Any,
@@ -554,17 +595,17 @@ def _build_collator(
     kwargs: dict[str, Any] = {}
     if "max_seq_length" in sig.parameters:
         kwargs["max_seq_length"] = max_seq_length
-    if "train_on_responses_only" in sig.parameters:
-        kwargs["train_on_responses_only"] = True
-        if "instruction_part" in sig.parameters:
-            kwargs["instruction_part"] = QWEN35_INSTRUCTION_PART
-        if "response_part" in sig.parameters:
-            kwargs["response_part"] = response_part_for_mode(enable_thinking=enable_thinking)
+    # LazyVisionDataset already resizes via max_image_pixels; keep Unsloth from shrinking to 512px.
+    if "resize" in sig.parameters:
+        kwargs["resize"] = "max"
     if "chat_template_kwargs" in sig.parameters:
         kwargs["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
     elif "enable_thinking" in sig.parameters:
         kwargs["enable_thinking"] = enable_thinking
-    return UnslothVisionDataCollator(model, tokenizer, **kwargs)
+    base = UnslothVisionDataCollator(model, tokenizer, **kwargs)
+    return ResponseOnlyVisionCollator(
+        base, tokenizer, response_part_for_mode(enable_thinking=enable_thinking)
+    )
 
 
 def _count_trainable_params(model: Any) -> dict:

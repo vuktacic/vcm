@@ -421,3 +421,46 @@ def test_unsloth_imported_before_trl_in_run_training():
     start = src.index("def run_training(")
     body = src[start : start + 800]
     assert body.index("from unsloth import") < body.index("from trl import")
+
+
+def test_response_only_vision_collator_masks_system_and_user_prompts():
+    mod = _load_train_module()
+
+    class CharTok:
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [ord(c) for c in text]
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+            return "".join(chr(i) for i in ids)
+
+    class ListRow(list):
+        def tolist(self):
+            return list(self)
+
+        def __setitem__(self, key, value):
+            if isinstance(key, slice):
+                indices = range(*key.indices(len(self)))
+                for i in indices:
+                    super().__setitem__(i, value)
+            else:
+                super().__setitem__(key, value)
+
+    tok = CharTok()
+    response_part = mod.response_part_for_mode(enable_thinking=False)
+    full = (
+        "<|im_start|>system\nYou are an expert.<|im_end|>\n"
+        "<|im_start|>user\nDraw<|im_end|>\n"
+        f"{response_part}"
+        '{"script": "x", "unresolved": []}<|im_end|>\n'
+    )
+    ids = tok.encode(full)
+
+    def fake_base(_examples):
+        return {"input_ids": [ListRow(ids)], "labels": [ListRow(ids)]}
+
+    collator = mod.ResponseOnlyVisionCollator(fake_base, tok, response_part)
+    batch = collator([{}])
+    labels = batch["labels"][0]
+    unmasked = [i for i in labels if i != -100]
+    assert tok.decode(unmasked) == '{"script": "x", "unresolved": []}<|im_end|>\n'
+    assert all(x == -100 for x in labels[: full.index('{"script"')])
