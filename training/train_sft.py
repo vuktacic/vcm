@@ -598,8 +598,39 @@ def _pkg_version(name: str) -> str:
         return "not-installed"
 
 
-def _verify_collator_masking(collator: Any, tokenizer: Any, samples: list[dict]) -> dict:
-    """Fail fast before step 0 if response-only masking masks everything or nothing."""
+def _extract_expected_target(sample: dict, *, enable_thinking: bool) -> tuple[str, str]:
+    """Return (expected_prefix, expected_script) from a conversation sample."""
+    raw_target = sample["messages"][2]["content"][0]["text"]
+    if enable_thinking:
+        if "</think>" not in raw_target:
+            raise ValueError("thinking sample is missing </think> marker")
+        think_part, json_part = raw_target.split("</think>", 1)
+        think_body = think_part.split("<think>", 1)[-1].lstrip("\n")
+        expected_prefix = think_body[:24]
+        expected_script, _ = vcm_model.parse_reply(json_part.strip())
+    else:
+        expected_prefix = raw_target.lstrip()[:24]
+        expected_script, _ = vcm_model.parse_reply(raw_target.strip())
+    return expected_prefix, expected_script
+
+
+def _strip_eos_tokens(text: str, text_tok: Any) -> str:
+    cleaned = text.strip()
+    for token in (getattr(text_tok, "eos_token", None), "<|im_end|>", "<|endoftext|>"):
+        if token and cleaned.endswith(token):
+            cleaned = cleaned[: -len(token)].rstrip()
+    return cleaned
+
+
+def _verify_collator_masking(
+    collator: Any,
+    tokenizer: Any,
+    samples: list[dict],
+    *,
+    enable_thinking: bool,
+    max_seq_length: int,
+) -> dict:
+    """Fail fast before step 0 if masking or truncation corrupts the target JSON/script."""
     text_tok = getattr(tokenizer, "tokenizer", tokenizer)
     totals: list[int] = []
     maskeds: list[int] = []
@@ -622,18 +653,53 @@ def _verify_collator_masking(collator: Any, tokenizer: Any, samples: list[dict])
             raise RuntimeError(
                 "response-only masking masked 0 prompt tokens — check instruction_part"
             )
+        if total >= max_seq_length:
+            raise RuntimeError(
+                f"sample {idx} hit max_seq_length ({total} >= {max_seq_length}); "
+                "target would be truncated"
+            )
+
+        sup_positions = (labels != -100).nonzero(as_tuple=False).flatten().tolist()
+        first_pos, last_pos = sup_positions[0], sup_positions[-1]
+        sup_ids = input_ids[first_pos : last_pos + 1].tolist()
+        sup_text = _strip_eos_tokens(text_tok.decode(sup_ids, skip_special_tokens=False), text_tok)
+
+        expected_prefix, expected_script = _extract_expected_target(
+            sample, enable_thinking=enable_thinking
+        )
+        if not sup_text.lstrip().startswith(expected_prefix):
+            raise RuntimeError(
+                f"sample {idx} supervised tokens do not start with expected target: "
+                f"expected prefix {expected_prefix!r}, got {sup_text[:60]!r}"
+            )
+
+        json_part = sup_text
+        if enable_thinking:
+            if "</think>" not in sup_text:
+                raise RuntimeError(
+                    f"sample {idx} supervised tokens missing </think> (likely truncated)"
+                )
+            json_part = sup_text.split("</think>", 1)[1].strip()
+        try:
+            decoded_script, unresolved = vcm_model.parse_reply(json_part)
+        except ValueError as err:
+            raise RuntimeError(
+                f"sample {idx} supervised tokens are not a complete valid JSON target "
+                f"(possible truncation): {err}"
+            ) from err
+        if decoded_script.strip() != expected_script.strip() or unresolved != []:
+            raise RuntimeError(
+                f"sample {idx} supervised script does not match ground truth "
+                f"(decoded {len(decoded_script)} chars vs expected {len(expected_script)} chars)"
+            )
+
         totals.append(total)
         maskeds.append(masked)
         supervised_list.append(supervised)
         if idx == 0:
-            sup_positions = (labels != -100).nonzero(as_tuple=False).flatten().tolist()
-            first_pos = sup_positions[0]
             pre_ids = input_ids[max(0, first_pos - 24) : first_pos].tolist()
-            sup_ids = input_ids[first_pos : first_pos + 32].tolist()
             last_masked_preview = repr(text_tok.decode(pre_ids, skip_special_tokens=False)[-80:])
-            first_supervised_preview = repr(
-                text_tok.decode(sup_ids, skip_special_tokens=False)[:100]
-            )
+            first_supervised_preview = repr(sup_text[:100])
 
     totals.sort()
     maskeds.sort()
@@ -641,6 +707,7 @@ def _verify_collator_masking(collator: Any, tokenizer: Any, samples: list[dict])
     mid = len(totals) // 2
     return {
         "samples_checked": len(totals),
+        "exact_target_verified": True,
         "total_tokens": totals[0],
         "masked_tokens": maskeds[0],
         "supervised_tokens": supervised_list[0],
@@ -742,6 +809,20 @@ def _make_telemetry_callback(step_log_path: Path, step_records: list[dict]) -> A
     return TelemetryCallback()
 
 
+def _trainer_tokenizer_kwarg(trainer_cls: Any, tokenizer: Any) -> dict[str, Any]:
+    """Use `processing_class` on current TRL and fall back to `tokenizer` on older TRL."""
+    params = inspect.signature(trainer_cls.__init__).parameters
+    key = "processing_class" if "processing_class" in params else "tokenizer"
+    return {key: tokenizer}
+
+
+def _sft_config_max_len_kwarg(config_cls: Any, max_seq_length: int) -> dict[str, int]:
+    """Use `max_length` on current TRL and fall back to `max_seq_length` on older TRL."""
+    params = inspect.signature(config_cls.__init__).parameters
+    key = "max_length" if "max_length" in params else "max_seq_length"
+    return {key: max_seq_length}
+
+
 def run_training(
     cfg: TrainConfig,
     dataset_dir: Path,
@@ -752,10 +833,10 @@ def run_training(
     check_prompt: bool = True,
 ) -> dict:
     """Execute Unsloth LoRA fine-tuning (or smoke benchmark) on GPU."""
-    # Lazy ML imports keep CPU dry-run and the core sandbox venv free of torch/unsloth.
-    import torch
-    from trl import SFTConfig, SFTTrainer
-    from unsloth import FastVisionModel
+    # Unsloth MUST be imported before trl/transformers/peft so its patches take effect.
+    from unsloth import FastVisionModel  # noqa: I001
+    import torch  # noqa: I001
+    from trl import SFTConfig, SFTTrainer  # noqa: I001
 
     info = sft_data.verify_bundle(dataset_dir, check_prompt=check_prompt)
     enable_thinking = info["thinking_mode"] != "none"
@@ -851,7 +932,7 @@ def run_training(
         remove_unused_columns=False,
         dataset_text_field="",
         dataset_kwargs={"skip_prepare_dataset": True},
-        max_length=cfg.max_seq_length,
+        **_sft_config_max_len_kwarg(SFTConfig, cfg.max_seq_length),
     )
     collator = _build_collator(
         model,
@@ -860,7 +941,13 @@ def run_training(
         max_seq_length=cfg.max_seq_length,
     )
     audit_samples = [train_data[i] for i in range(min(5 if smoke else 1, len(train_data)))]
-    mask_check = _verify_collator_masking(collator, tokenizer, audit_samples)
+    mask_check = _verify_collator_masking(
+        collator,
+        tokenizer,
+        audit_samples,
+        enable_thinking=enable_thinking,
+        max_seq_length=cfg.max_seq_length,
+    )
 
     step_records: list[dict] = []
     step_log_path = out_dir / "step_metrics.jsonl"
@@ -869,12 +956,12 @@ def run_training(
 
     trainer = SFTTrainer(
         model=model,
-        tokenizer=tokenizer,
         data_collator=collator,
         train_dataset=train_data,
         eval_dataset=val_data,
         args=sft_args,
         callbacks=[_make_telemetry_callback(step_log_path, step_records)],
+        **_trainer_tokenizer_kwarg(SFTTrainer, tokenizer),
     )
 
     pre_val_loss = None

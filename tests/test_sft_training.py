@@ -295,3 +295,129 @@ def test_qwen35_response_part_and_smoke_output_checker():
     assert checked_bad["valid_json"] is True and checked_bad["valid_python_syntax"] is False
 
     assert mod.inspect_smoke_output("not json")["valid_json"] is False
+
+
+def test_trainer_kwarg_helpers_handle_new_and_legacy_trl():
+    mod = _load_train_module()
+
+    class NewTrainer:
+        def __init__(self, model, processing_class=None):
+            pass
+
+    class LegacyTrainer:
+        def __init__(self, model, tokenizer=None):
+            pass
+
+    assert mod._trainer_tokenizer_kwarg(NewTrainer, "TOK") == {"processing_class": "TOK"}
+    assert mod._trainer_tokenizer_kwarg(LegacyTrainer, "TOK") == {"tokenizer": "TOK"}
+
+
+def test_verify_collator_masking_checks_exact_start_and_truncation():
+    mod = _load_train_module()
+
+    class FakeTensor:
+        def __init__(self, data):
+            self._data = list(data)
+
+        def __getitem__(self, item):
+            if isinstance(item, slice):
+                return FakeTensor(self._data[item])
+            return self._data[item]
+
+        def numel(self):
+            return len(self._data)
+
+        def tolist(self):
+            return list(self._data)
+
+        def __eq__(self, value):
+            return FakeTensor([x == value for x in self._data])
+
+        def __ne__(self, value):
+            return FakeTensor([x != value for x in self._data])
+
+        def sum(self):
+            return self
+
+        def item(self):
+            return sum(int(bool(x)) for x in self._data)
+
+        def nonzero(self, as_tuple=False):
+            return FakeTensor([i for i, x in enumerate(self._data) if x])
+
+        def flatten(self):
+            return self
+
+    class CharTokenizer:
+        eos_token = "<|im_end|>"
+
+        def encode(self, text: str) -> list[int]:
+            return [ord(c) for c in text]
+
+        def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+            return "".join(chr(i) for i in ids)
+
+    tok = CharTokenizer()
+    script = "import cadquery as cq\nresult = cq.Workplane('XY').box(1, 1, 1)\n"
+    assistant_json = sft_data.format_assistant_json(script)
+    sample = mod.row_to_conversation(
+        {"system": "sys", "prompt": "usr", "thinking": "", "assistant": assistant_json},
+        image="IMG",
+    )
+
+    def make_collator(prefix: str, target: str):
+        def collate(_batch):
+            pre_ids = tok.encode(prefix)
+            sup_ids = tok.encode(target)
+            ids = pre_ids + sup_ids
+            labels = [-100] * len(pre_ids) + sup_ids
+            return {"input_ids": [FakeTensor(ids)], "labels": [FakeTensor(labels)]}
+
+        return collate
+
+    # 1. Exact target passes.
+    res = mod._verify_collator_masking(
+        make_collator("<|im_start|>assistant\n<think>\n\n</think>\n\n", assistant_json),
+        tok,
+        [sample],
+        enable_thinking=False,
+        max_seq_length=8192,
+    )
+    assert res["exact_target_verified"] is True
+
+    # 2. Leaked prompt/think prefix into supervised tokens fails fast.
+    with pytest.raises(RuntimeError, match="do not start with expected target"):
+        mod._verify_collator_masking(
+            make_collator("<|im_start|>assistant\n", "<think>\n\n</think>\n\n" + assistant_json),
+            tok,
+            [sample],
+            enable_thinking=False,
+            max_seq_length=8192,
+        )
+
+    # 3. Truncated JSON target fails fast.
+    with pytest.raises(RuntimeError, match="complete valid JSON"):
+        mod._verify_collator_masking(
+            make_collator("<|im_start|>assistant\n<think>\n\n</think>\n\n", assistant_json[:-10]),
+            tok,
+            [sample],
+            enable_thinking=False,
+            max_seq_length=8192,
+        )
+
+    # 4. Hitting max_seq_length fails fast.
+    with pytest.raises(RuntimeError, match="max_seq_length"):
+        mod._verify_collator_masking(
+            make_collator("prefix", assistant_json),
+            tok,
+            [sample],
+            enable_thinking=False,
+            max_seq_length=len("prefix" + assistant_json),
+        )
+
+
+def test_unsloth_imported_before_trl_in_run_training():
+    src = TRAIN_SCRIPT.read_text()
+    start = src.index("def run_training(")
+    body = src[start : start + 800]
+    assert body.index("from unsloth import") < body.index("from trl import")
