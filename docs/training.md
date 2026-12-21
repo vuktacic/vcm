@@ -152,9 +152,13 @@ gain/loss flips.
 | `gpt-6.3-astra` (medium) | 99 / 100 | 96 / 100 (90–98%) | 96.1% | 94 / 100 | 0.990 | 16.0 s |
 | `qwen3.5:4b` (base, no thinking) | 0 / 100 | 0 / 100 (0–4%) | 0.0% | 0 / 100 | 0.000 | 51.7 s |
 | `qwen3.5:2b` (base, no thinking) | 0 / 100 | 0 / 100 (0–4%) | 0.0% | 0 / 100 | 0.000 | 40.5 s |
-| `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, 1k SFT) | **54 / 100** | **23 / 100 (16–32%)** | **23.1%** | **21 / 100** | **0.426** | 25.4 s |
+| `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, 1k SFT) | 54 / 100 | 23 / 100 (16–32%) | 23.1% | 21 / 100 | 0.426 | 25.4 s |
 | `vcm-qwen3.5-4b:starter-t01` (`Q4_K_M`, 1k SFT) | 34 / 100 | 10 / 100 (6–17%) | 10.4% | 9 / 100 | 0.252 | 42.6 s |
+| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, 1k SFT) | **64 / 100** | **23 / 100 (16–32%)** | **23.3%** | **23 / 100** | **0.481** | 43.5 s |
 
+- SFT 4B `Q6_K` jumped from `9/100 → 23/100` exact (`34 → 64` valid solids, `0.252 → 0.481` mean
+  IoU, `0` orientation errors) over `Q4_K_M` on the exact same trained weights, scoring `5/6` on
+  `link`, `4/5` on `square_nut`, `4/6` on `pin`, `3/6` on `shaft`, and `2/6` on `conrod`.
 - SFT 2B `starter-t01` tied `gpt-6.3-astra` on `lever` (`4/6`) and passed `link` (`4/6`), `wingnut`
   (`4/6`), `square_nut` (`3/5`), `locknut` (`3/6`), and `pin` (`2/6`) with verified zero data
   leakage against `broad`, `narrow`, and `never_train_on.json`.
