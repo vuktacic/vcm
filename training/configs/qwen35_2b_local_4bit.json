@@ -1,7 +1,7 @@
 {
   "name": "qwen35_2b_local_4bit",
   "target_hardware": "RTX 4050 (6 GB VRAM, 7.4 GB RAM) — local smoke & small SFT",
-  "model_name": "unsloth/Qwen3.5-2B-unsloth-bnb-4bit",
+  "model_name": "unsloth/Qwen3.5-2B",
   "load_in_4bit": true,
   "lora_r": 16,
   "lora_alpha": 16,
