@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 from collections import Counter
@@ -11,6 +12,35 @@ from pathlib import Path
 
 from vcm import score
 from vcm.convert import InputError
+
+
+def _latest_part_mtime(run: Path) -> float:
+    parts_dir = run / "parts"
+    if not parts_dir.is_dir():
+        return 0.0
+    latest = 0.0
+    for name in ("result.json", "check.json"):
+        for path in parts_dir.glob(f"*/{name}"):
+            latest = max(latest, path.stat().st_mtime)
+    return latest
+
+
+def _is_fresh(cache: Path, latest_part_mtime: float) -> bool:
+    return cache.is_file() and cache.stat().st_mtime >= latest_part_mtime
+
+
+def _prompt_fingerprint(run: Path, record: dict) -> str | None:
+    prompt_file = run / "prompt.md"
+    if prompt_file.is_file():
+        return hashlib.sha256(prompt_file.read_bytes()).hexdigest()
+    return record.get("settings", {}).get("prompt_sha256")
+
+
+def _schema_fingerprint(run: Path, record: dict) -> str | None:
+    schema_file = run / "response.schema.json"
+    if schema_file.is_file():
+        return hashlib.sha256(schema_file.read_bytes()).hexdigest()
+    return record.get("settings", {}).get("schema_sha256")
 
 
 @dataclass(frozen=True)
@@ -23,9 +53,9 @@ class LoadedRun:
     rows: dict[str, dict]  # keyed by part id
 
 
-def _load_rows(run: Path, record: dict) -> dict[str, dict]:
+def _load_rows(run: Path, record: dict, latest_mtime: float) -> dict[str, dict]:
     csv_path = run / "parts.csv"
-    if csv_path.is_file():
+    if _is_fresh(csv_path, latest_mtime):
         with csv_path.open(newline="") as f:
             return {row["id"]: row for row in csv.DictReader(f)}
     return {
@@ -40,8 +70,13 @@ def load_run(run: Path, label: str | None = None) -> LoadedRun:
     record = json.loads(run_file.read_text())
     if record.get("kind", "smoke") != "eval":
         raise InputError(f"{run} is not an eval run")
+    latest_mtime = _latest_part_mtime(run)
     scores_file = run / "scores.json"
-    totals = json.loads(scores_file.read_text()) if scores_file.is_file() else score.totals(run)
+    totals = (
+        json.loads(scores_file.read_text())
+        if _is_fresh(scores_file, latest_mtime)
+        else score.totals(run)
+    )
     settings = record.get("settings", {})
     default_label = f"{settings.get('model', run.name)} ({settings.get('effort', '?')})"
     return LoadedRun(
@@ -50,7 +85,7 @@ def load_run(run: Path, label: str | None = None) -> LoadedRun:
         benchmark=record.get("benchmark") or "narrow",
         record=record,
         totals=totals,
-        rows=_load_rows(run, record),
+        rows=_load_rows(run, record, latest_mtime),
     )
 
 
@@ -130,10 +165,14 @@ def compare_runs(runs: list[LoadedRun]) -> dict:
         for key in ("parts_sha256", "drawings_sha256"):
             if ref_settings.get(key) != o_settings.get(key):
                 raise InputError(f"{other.path} has a different {key} than {ref.path}")
-        if ref_settings.get("prompt_sha256") != o_settings.get("prompt_sha256"):
-            warnings.append(f"{other.label} used a different prompt_sha256 than {ref.label}")
-        if ref_settings.get("schema_sha256") != o_settings.get("schema_sha256"):
-            warnings.append(f"{other.label} used a different schema_sha256 than {ref.label}")
+        if _prompt_fingerprint(ref.path, ref.record) != _prompt_fingerprint(
+            other.path, other.record
+        ):
+            warnings.append(f"{other.label} used a different prompt than {ref.label}")
+        if _schema_fingerprint(ref.path, ref.record) != _schema_fingerprint(
+            other.path, other.record
+        ):
+            warnings.append(f"{other.label} used a different response schema than {ref.label}")
 
     for r in runs:
         if r.totals.get("unfinished"):
@@ -267,7 +306,7 @@ def render_markdown(report: dict) -> str:
 
     lines.extend(["", "## Per-family shape correct", ""])
     headers = " | ".join(r["label"] for r in report["runs"])
-    sep = " | ".join("---" for _ in report["runs"])
+    sep = "|".join("---" for _ in report["runs"])
     lines.append(f"| Family | Parts | {headers} |")
     lines.append(f"|---|---|{sep}|")
     for fam, info in report["by_family"].items():

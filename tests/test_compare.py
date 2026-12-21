@@ -153,3 +153,21 @@ def test_mcnemar_exact_p_values():
     assert compare.mcnemar_exact_p(0, 0) == 1.0
     assert compare.mcnemar_exact_p(5, 5) == 1.0
     assert compare.mcnemar_exact_p(10, 0) < 0.002
+
+
+def test_compare_uses_prompt_md_bytes_avoiding_codex_vs_ollama_false_warning(tmp_path):
+    verdicts = {"plate-1-d0": ("correct", "ok")}
+    r1 = _write_fake_eval_run(
+        tmp_path / "codex", model="gpt-6.3-astra", prompt_sha="codex-hash", verdicts=verdicts
+    )
+    r2 = _write_fake_eval_run(
+        tmp_path / "ollama", model="qwen3.5:4b", prompt_sha="ollama-hash", verdicts=verdicts
+    )
+    for r in (r1, r2):
+        (r / "prompt.md").write_text("identical prompt")
+        (r / "response.schema.json").write_text("{}")
+
+    report = compare.compare_runs([compare.load_run(r1), compare.load_run(r2)])
+    assert report["warnings"] == []
+    md = compare.render_markdown(report)
+    assert "|---|---|---|---|" in md
