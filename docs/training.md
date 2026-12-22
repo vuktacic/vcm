@@ -178,8 +178,9 @@ gain/loss flips.
 | `vcm-qwen3.5-2b:starter` (`Q8_0`, `t=1.0, pp=1.5`) | 9 / 18 (50%) | 2 / 18 (11%) | 5 / 18 | 0.303 | 0.605 |
 | `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, `t=0.1, pp=0`) | 11 / 18 (61%) | 4 / 18 (22%) | 7 / 18 | 0.432 | 0.706 |
 | `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, `--repairs 2`) | 13 / 18 (72%) | 4 / 18 (22%) | 7 / 18 | 0.483 | 0.669 |
-| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `t=0.1, pp=0`) | 10 / 18 (56%) | **7 / 18 (39%)** | 9 / 18 | 0.536 | **0.965** |
-| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `--repairs 1`, 100% GPU) | **13 / 18 (72%)** | **7 / 18 (39%)** | **11 / 18** | **0.630** | 0.893 |
+| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `t=0.1, pp=0`) | 10 / 18 (56%) | 7 / 18 (39%) | 9 / 18 | 0.536 | **0.965** |
+| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `--repairs 1`, 100% GPU) | 13 / 18 (72%) | 7 / 18 (39%) | 11 / 18 | 0.630 | 0.893 |
+| `vcm-qwen3.5-2b:medium-t01` (`Q8_0`, `t=0.1, pp=0`, 5k SFT) | **17 / 18 (94%)** | **14 / 18 (78%)** | **16 / 18** | **0.907** | 0.960 |
 
 ### Completed Colab L4 training runs
 
@@ -202,7 +203,10 @@ gain/loss flips.
   Re-quantizing the exact same merged 16-bit 4B checkpoint to `Q6_K` jumped `sft_val` exact pass to
   `7/18 (39%)` with `0.965` mean IoU across valid solids; setting `PARAMETER num_gpu 99` in the
   Ollama Modelfile keeps `4B Q6_K` 100% on a 6 GB RTX 4050 at full `16,384` context (~19 tok/s).
-- **Traceback repair loop (`--repairs`):** On single-turn SFT 2B, repair #1 rescued both
-  `invalid_solid` failures (`61% → 72%` valid, `0.432 → 0.483` mean IoU), while repair #2 added
-  latency without additional rescues — pointing to `--repairs 1` (and multi-turn repair SFT in
-  MVP 4) as the right default.
+- **Traceback repair loop (`--repairs`):** On lightly-tuned 1k single-turn models (`2B starter`,
+  `4B starter Q6_K`), `--repairs 1` lifted valid solids on `sft_val` (`61% → 72%` and `56% → 72%`)
+  without adding exact passes (`4/18` and `7/18`). On heavily-tuned `2B medium` (`broad`),
+  `--repairs 1` rescued `0/12` non-solids (`88/100` valid, `61/100` exact, unchanged from
+  `--repairs 0`): at `t=0.1` a pure single-turn SFT checkpoint largely regenerates its first-turn
+  code instead of patching the traceback. Multi-turn repair SFT (MVP 4) is needed to make repair
+  turns effective.
