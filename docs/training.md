@@ -154,8 +154,16 @@ gain/loss flips.
 | `qwen3.5:2b` (base, no thinking) | 0 / 100 | 0 / 100 (0–4%) | 0.0% | 0 / 100 | 0.000 | 40.5 s |
 | `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, 1k SFT) | 54 / 100 | 23 / 100 (16–32%) | 23.1% | 21 / 100 | 0.426 | 25.4 s |
 | `vcm-qwen3.5-4b:starter-t01` (`Q4_K_M`, 1k SFT) | 34 / 100 | 10 / 100 (6–17%) | 10.4% | 9 / 100 | 0.252 | 42.6 s |
-| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, 1k SFT) | **64 / 100** | **23 / 100 (16–32%)** | **23.3%** | **23 / 100** | **0.481** | 43.5 s |
+| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, 1k SFT) | 64 / 100 | 23 / 100 (16–32%) | 23.3% | 23 / 100 | 0.481 | 43.5 s |
+| `vcm-qwen3.5-2b:medium-t01` (`Q8_0`, 5k SFT, `r=32`) | **88 / 100** | **61 / 100 (51–70%)** | **60.8%** | **61 / 100** | **0.809** | 25.6 s |
 
+- SFT 2B `medium-t01` (5,000-part `mix`, `r=32`, 2 epochs) jumped from `21/100 → 61/100` exact
+  (`54 → 88` valid solids, `0.426 → 0.809` mean IoU, `0.919` mean IoU across valid solids, `0`
+  orientation errors, `0` bad responses), cutting `script_error` from `35` down to `7`. It scored
+  `6/6` on `wingnut`, `5/6` on `lever` (ahead of `gpt-6.3-astra`'s `4/6`), `link`, `locknut`, and
+  `pin`, `4/5` on `square_nut`, and `4/6` on `conrod`, `hexnut`, `key`, and `shaft`. Half of its
+  27 `wrong_shape` misses (14/27) had IoU ≥ 0.80 (8 ≥ 0.90), while `plate` (`0/6`) and `disc`
+  (`1/5`) remain the hardest families.
 - SFT 4B `Q6_K` jumped from `9/100 → 23/100` exact (`34 → 64` valid solids, `0.252 → 0.481` mean
   IoU, `0` orientation errors) over `Q4_K_M` on the exact same trained weights, scoring `5/6` on
   `link`, `4/5` on `square_nut`, `4/6` on `pin`, `3/6` on `shaft`, and `2/6` on `conrod`.
@@ -169,15 +177,17 @@ gain/loss flips.
 |---|---:|---:|---:|---:|---:|
 | `vcm-qwen3.5-2b:starter` (`Q8_0`, `t=1.0, pp=1.5`) | 9 / 18 (50%) | 2 / 18 (11%) | 5 / 18 | 0.303 | 0.605 |
 | `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, `t=0.1, pp=0`) | 11 / 18 (61%) | 4 / 18 (22%) | 7 / 18 | 0.432 | 0.706 |
-| `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, `--repairs 2`) | **13 / 18 (72%)** | 4 / 18 (22%) | 7 / 18 | 0.483 | 0.669 |
-| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `t=0.1, pp=0`) | 10 / 18 (56%) | **7 / 18 (39%)** | **9 / 18** | **0.536** | **0.965** |
+| `vcm-qwen3.5-2b:starter-t01` (`Q8_0`, `--repairs 2`) | 13 / 18 (72%) | 4 / 18 (22%) | 7 / 18 | 0.483 | 0.669 |
+| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `t=0.1, pp=0`) | 10 / 18 (56%) | **7 / 18 (39%)** | 9 / 18 | 0.536 | **0.965** |
+| `vcm-qwen3.5-4b:starter-q6-t01` (`Q6_K`, `--repairs 1`, 100% GPU) | **13 / 18 (72%)** | **7 / 18 (39%)** | **11 / 18** | **0.630** | 0.893 |
 
-### Completed Colab L4 training runs (`starter`, 1,000 canonical parts, 3 epochs / 189 steps)
+### Completed Colab L4 training runs
 
-| Run | Precision / LoRA | Peak VRAM (L4) | Steady step time | Final unseen `eval_loss` (54 val) | Colab cost |
-|---|---|---:|---:|---:|---:|
-| `qwen35_2b_cloud_bf16` | bf16, `r=16`, vision+lang | 18.6 / 22.6 GB | 36.0 s/step | `0.0431` (step 150) | 6.51 CU |
-| `qwen35_4b_cloud_bf16` | bf16, `r=16`, vision+lang | 18.4 / 22.6 GB | 52.8 s/step | `0.0341` (step 189) | 9.10 CU |
+| Run | Dataset / schedule | Precision / LoRA | Peak VRAM (L4) | Steady step time | Final unseen `eval_loss` (54 val) | Colab cost |
+|---|---|---|---:|---:|---:|---:|
+| `qwen35_2b_cloud_bf16` | `starter` (1k, 3 ep / 189 steps) | bf16, `r=16`, vision+lang | 18.6 / 22.6 GB | 36.0 s/step | `0.0431` (step 150) | 6.51 CU |
+| `qwen35_4b_cloud_bf16` | `starter` (1k, 3 ep / 189 steps) | bf16, `r=16`, vision+lang | 18.4 / 22.6 GB | 52.8 s/step | `0.0341` (step 189) | 9.10 CU |
+| `qwen35_2b_medium_bf16` | `medium` (5k, 2 ep / 626 steps) | bf16, `r=32`, vision+lang | 17.1 / 22.6 GB | 37.6 s/step | `0.00671` (step 626) | 20.47 CU |
 
 ### Key empirical findings
 
