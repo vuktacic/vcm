@@ -48,8 +48,9 @@ HF_TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
 export HF_TOKEN
 
 echo "[detached $(date -Iseconds)] cgroup: $(cat /proc/self/cgroup)"
-MAX_WAVES=36
+MAX_WAVES=120
 for wave in $(seq 1 "$MAX_WAVES"); do
+  WAVE_START=$(date +%s)
   echo "[detached $(date -Iseconds)] wave $wave/$MAX_WAVES: launching $SESSION ($GPU, bundle=$BUNDLE, config=$CONFIG)"
   ATTEMPT_LOG="$(mktemp)"
   ENV_ARGS=(--env "VCM_BUNDLE=$BUNDLE" --env "VCM_CONFIG=$CONFIG" --env "HF_TOKEN=$HF_TOKEN")
@@ -57,7 +58,7 @@ for wave in $(seq 1 "$MAX_WAVES"); do
     ENV_ARGS+=(--env "VCM_RESUME_CKPT=$RESUME_CKPT")
   fi
 
-  COLAB_CLI_ASSIGN_RETRIES=3 COLAB_CLI_RETRY_BACKOFF=25 \
+  COLAB_CLI_ASSIGN_RETRIES=1 COLAB_CLI_RETRY_BACKOFF=25 \
     colab run --gpu "$GPU" -s "$SESSION" --timeout 0 "${ENV_ARGS[@]}" "$RUNNER" \
     2>&1 | tee "$ATTEMPT_LOG"
   RC="${PIPESTATUS[0]}"
@@ -77,9 +78,12 @@ for wave in $(seq 1 "$MAX_WAVES"); do
 
   if grep -qE "HTTP 503|temporarily unavailable|precondition failed" "$ATTEMPT_LOG"; then
     rm -f "$ATTEMPT_LOG"
-    echo "[detached $(date -Iseconds)] transient Colab allocation failure (wave $wave); checking sessions and sleeping 300s..."
+    ELAPSED=$(( $(date +%s) - WAVE_START ))
+    WAIT_S=$(( 300 - ELAPSED ))
+    (( WAIT_S < 30 )) && WAIT_S=30
+    echo "[detached $(date -Iseconds)] transient Colab allocation failure (wave $wave); checking sessions and sleeping ${WAIT_S}s for 5m cadence..."
     colab sessions || true
-    sleep 300
+    sleep "$WAIT_S"
     continue
   fi
 
