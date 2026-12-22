@@ -992,6 +992,8 @@ def run_training(
     *,
     smoke: bool = False,
     max_steps_override: int | None = None,
+    save_steps_override: int | None = None,
+    resume_from_checkpoint: Path | None = None,
     check_prompt: bool = True,
 ) -> dict:
     """Execute Unsloth LoRA fine-tuning (or smoke benchmark) on GPU."""
@@ -1089,7 +1091,7 @@ def run_training(
         eval_strategy="steps" if not smoke else "no",
         eval_steps=cfg.eval_steps,
         save_strategy="steps" if not smoke else "no",
-        save_steps=cfg.save_steps,
+        save_steps=save_steps_override if save_steps_override is not None else cfg.save_steps,
         save_total_limit=3,
         seed=cfg.seed,
         report_to="none",
@@ -1134,7 +1136,9 @@ def run_training(
         pre_val_loss = round(float(pre_val["eval_loss"]), 5)
 
     train_start = time.monotonic()
-    stats = trainer.train()
+    stats = trainer.train(
+        resume_from_checkpoint=str(resume_from_checkpoint) if resume_from_checkpoint else None
+    )
     train_seconds = time.monotonic() - train_start
 
     post_val_loss = None
@@ -1225,6 +1229,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     mode.add_argument("--smoke", action="store_true", help="Short GPU benchmark run")
     parser.add_argument("--max-steps", type=int, help="Override max training steps")
+    parser.add_argument("--save-steps", type=int, help="Override checkpoint save interval")
+    parser.add_argument(
+        "--resume-from-checkpoint",
+        type=Path,
+        help="Resume training from a saved Trainer checkpoint directory",
+    )
     parser.add_argument(
         "--skip-prompt-check",
         action="store_true",
@@ -1251,6 +1261,8 @@ def main(argv: list[str] | None = None) -> int:
         args.out,
         smoke=args.smoke,
         max_steps_override=args.max_steps,
+        save_steps_override=args.save_steps,
+        resume_from_checkpoint=args.resume_from_checkpoint,
         check_prompt=not args.skip_prompt_check,
     )
     t = record["telemetry"]

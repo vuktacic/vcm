@@ -22,7 +22,7 @@
   "optim": "adamw_8bit",
   "logging_steps": 5,
   "eval_steps": 50,
-  "save_steps": 100,
+  "save_steps": 50,
   "smoke_max_steps": 20,
   "seed": 20261220,
   "gguf_quantization": "q8_0"
