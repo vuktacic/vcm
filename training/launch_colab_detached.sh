@@ -61,6 +61,11 @@ setsid -f bash -c '
       echo "[detached $(date -Iseconds)] $SESSION completed cleanly (exit 0)."
       colab status || true
       colab usage || true
+      if [[ -n "${WEBHOOK_URL:-}" ]]; then
+        curl -fsS -X POST -H "Content-Type: application/json" \
+          -d "{\"event\":\"colab_finished\",\"session\":\"$SESSION\",\"status\":\"ok\"}" \
+          "$WEBHOOK_URL" || true
+      fi
       exit 0
     fi
 
@@ -75,6 +80,11 @@ setsid -f bash -c '
     rm -f "$ATTEMPT_LOG"
     echo "[detached $(date -Iseconds)] $SESSION failed with non-retryable exit $RC."
     colab status || true
+    if [[ -n "${WEBHOOK_URL:-}" ]]; then
+      curl -fsS -X POST -H "Content-Type: application/json" \
+        -d "{\"event\":\"colab_finished\",\"session\":\"$SESSION\",\"status\":\"error\",\"rc\":$RC}" \
+        "$WEBHOOK_URL" || true
+    fi
     exit "$RC"
   done
   echo "[detached $(date -Iseconds)] exhausted $MAX_WAVES allocation waves."
