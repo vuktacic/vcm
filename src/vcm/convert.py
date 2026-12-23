@@ -11,15 +11,10 @@ from vcm.build import BuildResult, Outcome, build
 from vcm.codex import Codex
 from vcm.model import REPAIRABLE_OUTCOMES, Model, ModelReply, format_repair_message
 from vcm.sandbox import require_tools
+from vcm.verify import format_verify_message, scripts_match, summarize_generated
 
 SIGNATURES = {b"\x89PNG\r\n\x1a\n": ".png", b"\xff\xd8\xff": ".jpg"}
-_ARCHIVE_FILES = (
-    "generated.py",
-    "generated.log",
-    "generated-inspect.log",
-    "response.json",
-    "events.jsonl",
-)
+_ARCHIVE_FILES = ("response.json", "events.jsonl")
 
 
 class InputError(Exception):
@@ -34,13 +29,26 @@ def _read_log_tail(path: Path, max_bytes: int = 8192) -> str:
         return f.read().decode(errors="replace")
 
 
-def _archive_attempt(out: Path, attempt: int) -> None:
+def _attempt_files(folder: Path) -> list[Path]:
+    """Everything one attempt leaves behind: the reply, the script and its built solid."""
+    found = [folder / name for name in _ARCHIVE_FILES] + sorted(folder.glob("generated*"))
+    return [path for path in found if path.is_file()]
+
+
+def _archive_attempt(out: Path, attempt: int) -> Path:
     folder = out / f"attempt-{attempt}"
     folder.mkdir(exist_ok=True)
-    for name in _ARCHIVE_FILES:
-        src = out / name
-        if src.is_file():
-            shutil.copyfile(src, folder / name)
+    for src in _attempt_files(out):
+        shutil.copyfile(src, folder / src.name)
+    return folder
+
+
+def _restore_attempt(folder: Path, out: Path) -> None:
+    """Put an archived attempt back, dropping whatever the later attempt left."""
+    for path in _attempt_files(out):
+        path.unlink()
+    for src in _attempt_files(folder):
+        shutil.copyfile(src, out / src.name)
 
 
 def _merge_usage(total: dict, extra: dict) -> dict:
@@ -94,15 +102,28 @@ def write_json(path: Path, data: dict) -> None:
     os.replace(temporary, path)
 
 
-def convert(drawing: Path, out: Path, model: Model | None = None, *, max_repairs: int = 0) -> dict:
+def convert(
+    drawing: Path,
+    out: Path,
+    model: Model | None = None,
+    *,
+    max_repairs: int = 0,
+    verify: bool = False,
+) -> dict:
     """Convert drawing into out. result.json is written last and marks completion.
 
     When max_repairs > 0 and the model implements ``repair()``, repairable failures
     (script errors, invalid solids, missing result, bad response) are fed back with
     their Python/CadQuery traceback up to ``max_repairs`` times.
+
+    With verify, a valid solid also gets a turn: the model is shown what its own solid measures
+    and either returns the script unchanged, which ends the turns, or a corrected one. A
+    correction that no longer builds a valid solid is undone.
     """
     if max_repairs < 0:
         raise InputError("--repairs must be non-negative")
+    if verify and max_repairs < 1:
+        raise InputError("--verify needs --repairs 1 or more")
     started = time.monotonic()
     suffix = image_suffix(drawing)
     require_tools()
@@ -110,6 +131,8 @@ def convert(drawing: Path, out: Path, model: Model | None = None, *, max_repairs
     settings = dict(model.settings())
     if max_repairs > 0:
         settings["max_repairs"] = max_repairs
+    if verify:
+        settings["verify"] = True
     out.mkdir(parents=True, exist_ok=True)
     kept_drawing = out / f"drawing{suffix}"
     shutil.copyfile(drawing, kept_drawing)
@@ -124,34 +147,53 @@ def convert(drawing: Path, out: Path, model: Model | None = None, *, max_repairs
     history: list[dict[str, str]] = []
     repairs_used = 0
     repair_fn = getattr(model, "repair", None)
-    while (
-        repairs_used < max_repairs and built.outcome in REPAIRABLE_OUTCOMES and callable(repair_fn)
-    ):
+    while repairs_used < max_repairs and callable(repair_fn):
+        if built.outcome in REPAIRABLE_OUTCOMES:
+            kind = "repair"
+            log_tail = _read_log_tail(out / "generated.log")
+            if not log_tail and built.outcome is Outcome.INVALID_SOLID:
+                log_tail = _read_log_tail(out / "generated-inspect.log")
+            message = format_repair_message(built.outcome, built.detail, log_tail)
+        elif verify and built.outcome is Outcome.OK:
+            kind = "verify"
+            summary = summarize_generated(out)
+            if not summary:
+                break
+            message = format_verify_message(summary)
+        else:
+            break
         attempt = repairs_used + 1
-        repair_history.append(
-            {"attempt": attempt, "outcome": str(built.outcome), "detail": built.detail}
-        )
+        entry = {"attempt": attempt, "kind": kind, "outcome": str(built.outcome)}
+        entry["detail"] = built.detail
+        repair_history.append(entry)
         prior_text = _prior_assistant_text(out, reply)
-        log_tail = _read_log_tail(out / "generated.log")
-        if not log_tail and built.outcome is Outcome.INVALID_SOLID:
-            log_tail = _read_log_tail(out / "generated-inspect.log")
-        _archive_attempt(out, attempt)
+        archived = _archive_attempt(out, attempt)
 
         if prior_text:
             history.append({"role": "assistant", "content": prior_text})
-        history.append(
-            {
-                "role": "user",
-                "content": format_repair_message(built.outcome, built.detail, log_tail),
-            }
-        )
+        history.append({"role": "user", "content": message})
 
         asked = time.monotonic()
+        previous_reply, previous_built = reply, built
         reply = repair_fn(kept_drawing, out, history=history)
         model_seconds += time.monotonic() - asked
         total_usage = _merge_usage(total_usage, reply.usage)
-        built = _run_reply(reply, out)
         repairs_used += 1
+        if kind == "verify" and scripts_match(reply.script, previous_reply.script):
+            entry["result"] = "kept"  # the solid on disk is already this script's
+            built = previous_built
+            break
+        built = _run_reply(reply, out)
+        if kind == "verify" and built.outcome is not Outcome.OK:
+            entry["result"] = f"undone ({built.outcome})"
+            undone = out / f"attempt-{attempt}-undone"
+            undone.mkdir(exist_ok=True)
+            for src in _attempt_files(out):
+                shutil.copyfile(src, undone / src.name)
+            _restore_attempt(archived, out)
+            reply, built = previous_reply, previous_built
+            break
+        entry["result"] = "changed" if kind == "verify" else str(built.outcome)
 
     result: dict = {
         "outcome": built.outcome,

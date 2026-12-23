@@ -118,6 +118,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
             out,
             _model(args) if getattr(args, "model", None) else None,
             max_repairs=getattr(args, "repairs", 0),
+            verify=getattr(args, "verify", False),
         )
     except (RunPaused, KeyboardInterrupt):
         if (out / "response.json").exists():
@@ -199,6 +200,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
             kind="eval",
             benchmark=args.benchmark,
             max_repairs=args.repairs,
+            verify=args.verify,
         )
     totals = score.totals(run)
     print(score.summarise(totals))
@@ -281,6 +283,7 @@ def cmd_sft_eval_val(args: argparse.Namespace) -> int:
             kind="eval",
             benchmark="sft_val",
             max_repairs=args.repairs,
+            verify=args.verify,
         )
     totals = score.totals(run)
     print(score.summarise(totals))
@@ -344,6 +347,11 @@ def main(argv: list[str] | None = None) -> int:
         default=0,
         help="retry failed scripts with their traceback up to N times (default: 0)",
     )
+    convert_one.add_argument(
+        "--verify",
+        action="store_true",
+        help="also show valid solids their own measurements; uses the --repairs turns",
+    )
     convert_one.set_defaults(run=cmd_convert)
     check = commands.add_parser("check", help="check a STEP model against its reference")
     check.add_argument("reference", type=Path)
@@ -365,6 +373,11 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=0,
         help="retry failed scripts with their traceback up to N times (default: 0)",
+    )
+    evaluate.add_argument(
+        "--verify",
+        action="store_true",
+        help="also show valid solids their own measurements; uses the --repairs turns",
     )
     which = evaluate.add_mutually_exclusive_group()
     which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")
@@ -428,6 +441,11 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=0,
         help="retry failed scripts with their traceback up to N times (default: 0)",
+    )
+    sft_val.add_argument(
+        "--verify",
+        action="store_true",
+        help="also show valid solids their own measurements; uses the --repairs turns",
     )
     val_which = sft_val.add_mutually_exclusive_group()
     val_which.add_argument("--resume", type=Path, metavar="RUN", help="continue a stopped run")

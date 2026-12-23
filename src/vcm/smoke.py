@@ -32,7 +32,11 @@ def _git(*args: str) -> str:
 
 
 def _settings(
-    parts: list[dataset.Part], sources: Path, tested: Model, max_repairs: int = 0
+    parts: list[dataset.Part],
+    sources: Path,
+    tested: Model,
+    max_repairs: int = 0,
+    verify: bool = False,
 ) -> dict:
     """Everything that must stay the same from a run's first part to its last."""
     part_list = json.dumps([asdict(p) for p in parts], sort_keys=True)
@@ -49,6 +53,8 @@ def _settings(
     }
     if max_repairs > 0:
         base["max_repairs"] = max_repairs
+    if verify:
+        base["verify"] = True
     return base
 
 
@@ -99,14 +105,21 @@ def _set_aside_interrupted(folder: Path) -> None:
             path.rename(aside / path.name)
 
 
-def _run_part(source: Path, run: Path, settings: dict, tested: Model, max_repairs: int = 0) -> dict:
+def _run_part(
+    source: Path,
+    run: Path,
+    settings: dict,
+    tested: Model,
+    max_repairs: int = 0,
+    verify: bool = False,
+) -> dict:
     """Convert one part, rejecting the result if the model changed since the run started."""
     folder = run / "parts" / source.name
     folder.mkdir(parents=True, exist_ok=True)
     _set_aside_interrupted(folder)
     check = json.loads((source / "meta.json").read_text())["check"]
     _build_reference(source / "reference.py", folder, check)
-    result = convert(source / "drawing.png", folder, tested, max_repairs=max_repairs)
+    result = convert(source / "drawing.png", folder, tested, max_repairs=max_repairs, verify=verify)
     try:
         _check_unchanged(run, {**settings, **result["settings"]})
     except InputError:
@@ -208,6 +221,7 @@ def run_parts(
     kind: str = "smoke",
     benchmark: str | None = None,
     max_repairs: int = 0,
+    verify: bool = False,
 ) -> Path:
     """Convert each part once and write the report, even if the run stops early.
 
@@ -217,7 +231,7 @@ def run_parts(
     tested = tested or Codex()
     if resume:
         _require_run(resume, kind)
-    settings = _settings(parts, sources, tested, max_repairs=max_repairs)
+    settings = _settings(parts, sources, tested, max_repairs=max_repairs, verify=verify)
     if resume:
         _check_unchanged(resume, settings)
     run = resume or _start(runs, parts, settings, kind, benchmark)
@@ -230,10 +244,17 @@ def run_parts(
                 print(f"{label}: already converted", flush=True)
             else:
                 # Codex can update itself, and drawings can be edited, between parts.
-                _check_unchanged(run, _settings(parts, sources, tested, max_repairs=max_repairs))
+                _check_unchanged(
+                    run, _settings(parts, sources, tested, max_repairs=max_repairs, verify=verify)
+                )
                 print(f"{label}: working", flush=True)
                 result = _run_part(
-                    sources / part.id, run, settings, tested, max_repairs=max_repairs
+                    sources / part.id,
+                    run,
+                    settings,
+                    tested,
+                    max_repairs=max_repairs,
+                    verify=verify,
                 )
                 detail = f" ({result['detail']})" if result["detail"] else ""
                 repaired = (
