@@ -236,3 +236,15 @@ from the HF-synced `checkpoint-100` (resumed step-110 loss `0.06335` vs `0.06347
   `--repairs 0`): at `t=0.1` a pure single-turn SFT checkpoint largely regenerates its first-turn
   code instead of patching the traceback. Multi-turn repair SFT (MVP 4) is needed to make repair
   turns effective.
+- **Self-check (`--verify`, untrained, `2B full`, `sft_val`, `--repairs 2`):** `14/18` exact vs
+  `15/18` single-shot, median `69 s` vs `25 s`. It kept 12 correct parts unchanged, but turned
+  lever correct → wrong by adding fillets (the summary heading "Round outer surfaces" reads as an
+  instruction), kept plate-200084 with a hole at 52.5 instead of 54, and its changes to two others
+  broke the script and were undone. Not worth enabling without repair SFT.
+- **Real drawings (out of distribution): `0/5`.** Five real shop drawings (2026-12-23: brake hub
+  C-56672, jackshaft C72596, seal retainer 340-0028482, gib-head key 205-0027945, driveline spacer
+  200-0026865; inch units, title blocks, GD&T, finish marks, notes, dual units). On the first,
+  `2B full` read finish marks (`125`, `250`) as dimensions, ignored the inch units (`8.750` →
+  `8750`), invented features from the synthetic families ("zones", "pads"), and looped until the
+  `16,384`-token context ran out; its repair turn looped the same way. The run was stopped there
+  and the set scored `0/5`. The model only works on drawings like its synthetic training data.
