@@ -3,7 +3,7 @@
 An experiment in turning dimensioned engineering drawings into CadQuery scripts and STEP solids,
 scored on IoU (intersection over union).
 
-Interesting learning experiment, but it didn't net much useful.
+Interesting learning experiment.
 
 ## What happened
 
